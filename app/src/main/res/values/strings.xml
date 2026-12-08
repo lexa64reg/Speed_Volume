@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="percent_value">%1$d %%</string>
+    <string name="preview_value">%1$d км/ч  →  %2$d %%</string>
+    <string name="volume_value">Громкость: %1$d %%</string>
+    <string name="selected_devices">Выбрано устройств: %1$d</string>
+</resources>
