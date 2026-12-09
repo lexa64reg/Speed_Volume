@@ -13,8 +13,24 @@ public class GpsSessionTest {
         int subscriptions;
         int unsubscriptions;
         boolean registered;
-        @Override public void subscribe() { subscriptions++; registered = true; }
-        @Override public void unsubscribe() { unsubscriptions++; registered = false; }
+        boolean failNextSubscription;
+        boolean failNextUnsubscription;
+        @Override public void subscribe() {
+            subscriptions++;
+            if (failNextSubscription) {
+                failNextSubscription = false;
+                throw new IllegalStateException("Temporary provider failure");
+            }
+            registered = true;
+        }
+        @Override public void unsubscribe() {
+            unsubscriptions++;
+            if (failNextUnsubscription) {
+                failNextUnsubscription = false;
+                throw new IllegalStateException("Temporary removal failure");
+            }
+            registered = false;
+        }
     }
 
     @Test public void waitingWithoutCarNeverStartsGpsEvenAcrossManyChecks() {
@@ -170,6 +186,162 @@ public class GpsSessionTest {
         catch (SecurityException expected) { assertFalse(session.active()); }
         assertFalse(session.ready(2_000));
         session.stop();
+    }
+
+    @Test public void shortTunnelDoesNotRestartGpsAndResumesWithFreshSpeeds() {
+        RecordingSource source = new RecordingSource();
+        GpsSession session = readySession(source);
+        session.reconcile(true, true, 10_000);
+        assertEquals(1, source.subscriptions);
+        assertTrue(session.accept(15, 5, 0.1, 12_000, 12_000));
+        assertFalse(session.ready(12_000));
+        assertTrue(session.accept(15, 5, 0.1, 13_000, 13_000));
+        assertTrue(session.ready(13_000));
+        assertEquals(0, session.recoveryAttempts());
+    }
+
+    @Test public void missingSpeedForOneMinuteRenewsOnlyTheGpsSubscription() {
+        RecordingSource source = new RecordingSource();
+        GpsSession session = readySession(source);
+        session.reconcile(true, true, 62_999);
+        assertEquals(1, source.subscriptions);
+        session.reconcile(true, true, 63_000);
+        assertEquals(2, source.subscriptions);
+        assertEquals(1, source.unsubscriptions);
+        assertTrue(session.active());
+        assertTrue(session.recovering());
+        assertFalse(session.ready(63_000));
+        assertEquals(1, session.recoveryAttempts());
+    }
+
+    @Test public void severalMinuteTunnelRecoversWithoutStoppingAutomation() {
+        RecordingSource source = new RecordingSource();
+        GpsSession session = readySession(source);
+        long previousRenewal = 1_000;
+        int previousSubscriptions = 1;
+        for (long time = 4_000; time <= 303_000; time += 1_000) {
+            session.reconcile(true, true, time);
+            if (source.subscriptions != previousSubscriptions) {
+                assertTrue(time - previousRenewal >= 60_000);
+                previousRenewal = time;
+                previousSubscriptions = source.subscriptions;
+            }
+        }
+        assertEquals(5, session.recoveryAttempts());
+        assertTrue(source.registered);
+        assertTrue(session.accept(20, 5, 0.1, 304_000, 304_000));
+        assertFalse(session.ready(304_000));
+        assertTrue(session.accept(20, 5, 0.1, 305_000, 305_000));
+        assertTrue(session.ready(305_000));
+        assertFalse(session.recovering());
+        assertEquals(72, session.speedKmh(), 0.001);
+    }
+
+    @Test public void healthyGpsDoesNotGetPeriodicallyRestarted() {
+        RecordingSource source = new RecordingSource();
+        GpsSession session = readySession(source);
+        for (long time = 4_000; time <= 600_000; time += 1_000) {
+            session.accept(10, 5, 0.1, time, time);
+            session.reconcile(true, true, time);
+        }
+        assertEquals(1, source.subscriptions);
+        assertEquals(0, source.unsubscriptions);
+        assertEquals(0, session.recoveryAttempts());
+    }
+
+    @Test public void firstReacquiredSampleGetsTimeForItsSecondConfirmation() {
+        RecordingSource source = new RecordingSource();
+        GpsSession session = readySession(source);
+        assertTrue(session.accept(20, 5, 0.1, 62_500, 62_500));
+        assertFalse(session.ready(62_500));
+        session.reconcile(true, true, 63_000);
+        assertEquals(1, source.subscriptions);
+        session.accept(20, 5, 0.1, 63_500, 63_500);
+        session.reconcile(true, true, 64_000);
+        assertTrue(session.ready(64_000));
+        assertEquals(0, session.recoveryAttempts());
+    }
+
+    @Test public void cachedFixFromBeforeRenewalCannotResumeControl() {
+        RecordingSource source = new RecordingSource();
+        GpsSession session = readySession(source);
+        session.reconcile(true, true, 63_000);
+        assertFalse(session.accept(30, 5, 0.1, 62_000, 63_100));
+        assertFalse(session.ready(63_100));
+        assertTrue(session.accept(10, 5, 0.1, 63_500, 63_500));
+        assertFalse(session.ready(63_500));
+        session.accept(10, 5, 0.1, 64_500, 64_500);
+        assertTrue(session.ready(64_500));
+    }
+
+    @Test public void rejectedInaccurateCallbacksDoNotHideAStalledSpeedSource() {
+        RecordingSource source = new RecordingSource();
+        GpsSession session = readySession(source);
+        for (long time = 4_000; time <= 63_000; time += 1_000) {
+            assertFalse(session.accept(10, 100, 8, time, time));
+            session.reconcile(true, true, time);
+        }
+        assertEquals(1, session.recoveryAttempts());
+        assertEquals(2, source.subscriptions);
+        assertFalse(session.ready(63_000));
+    }
+
+    @Test public void temporaryRestartFailureRetriesWithoutKillingTheSession() {
+        RecordingSource source = new RecordingSource();
+        GpsSession session = readySession(source);
+        source.failNextSubscription = true;
+        session.reconcile(true, true, 63_000);
+        assertFalse(session.active());
+        assertTrue(session.recovering());
+        assertEquals("IllegalStateException", session.recoveryError());
+        session.reconcile(true, true, 92_999);
+        assertEquals(2, source.subscriptions);
+        session.reconcile(true, true, 93_000);
+        assertTrue(session.active());
+        assertEquals(3, source.subscriptions);
+        assertEquals(2, session.recoveryAttempts());
+        session.accept(10, 5, 0.1, 94_000, 94_000);
+        session.accept(10, 5, 0.1, 95_000, 95_000);
+        assertTrue(session.ready(95_000));
+        assertFalse(session.recovering());
+    }
+
+    @Test public void lostBluetoothCancelsPendingGpsRecovery() {
+        RecordingSource source = new RecordingSource();
+        GpsSession session = readySession(source);
+        source.failNextSubscription = true;
+        session.reconcile(true, true, 63_000);
+        session.reconcile(false, true, 64_000);
+        session.reconcile(false, true, 600_000);
+        assertEquals(2, source.subscriptions);
+        assertFalse(session.active());
+        assertFalse(session.recovering());
+    }
+
+    @Test public void recoveryDoesNotOverrideManualMute() {
+        RecordingSource source = new RecordingSource();
+        GpsSession session = readySession(source);
+        VolumeRamp ramp = new VolumeRamp(0, true);
+        session.reconcile(true, true, 63_000);
+        session.accept(10, 5, 0.1, 64_000, 64_000);
+        session.accept(10, 5, 0.1, 65_000, 65_000);
+        assertTrue(session.ready(65_000));
+        assertEquals(-1, ramp.next(65_000, 0, true, 10, session.ready(65_000), 2_000, 1_000));
+        assertTrue(ramp.userMuted());
+    }
+
+    @Test public void lostBluetoothStillRemovesListenerAfterTemporaryUnsubscribeFailure() {
+        RecordingSource source = new RecordingSource();
+        GpsSession session = readySession(source);
+        source.failNextUnsubscription = true;
+        session.reconcile(true, true, 63_000);
+        assertTrue(source.registered);
+        assertFalse(session.active());
+        session.reconcile(false, true, 64_000);
+        assertFalse(source.registered);
+        assertEquals(1, source.subscriptions);
+        assertEquals(2, source.unsubscriptions);
+        assertFalse(session.recovering());
     }
 
     private static GpsSession readySession(RecordingSource source) {

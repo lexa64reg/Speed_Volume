@@ -312,7 +312,8 @@ public final class SpeedVolumeService extends Service implements LocationListene
         String status;
         if (!route.bluetooth) status = route.message;
         else if (settling) status = "Подключение Bluetooth…";
-        else if (!fresh) status = gpsSession.hasFix() ? "Нет свежей GPS-скорости — громкость сохранена" : "Ожидание GPS-скорости…";
+        else if (!fresh) status = gpsSession.recovering() ? "Восстановление GPS — ожидание свежей скорости"
+                : gpsSession.hasFix() ? "Нет свежей GPS-скорости — громкость сохранена" : "Ожидание GPS-скорости…";
         else if (fixed) status = "Устройство не позволяет менять громкость";
         else if (!normalMode) status = "Пауза на время звонка или связи";
         else if (ramp.userMuted()) status = "Звук выключен вручную";
@@ -344,7 +345,8 @@ public final class SpeedVolumeService extends Service implements LocationListene
         String status;
         if (!route.selectedConnected) {
             status = (route.bluetooth ? "Ожидание подключения магнитолы" : route.message) + " · GPS приостановлен";
-        } else status = providerEnabled ? "GPS приостановлен" : "Включите GPS — громкость сохранена";
+        } else status = !providerEnabled ? "Включите GPS — громкость сохранена"
+                : gpsSession.recovering() ? "Восстановление GPS — повторная попытка через 30 с" : "GPS приостановлен";
         LiveState.publish(new LiveState.Snapshot(true, false, false, route.selectedConnected, false,
                 Double.NaN, -1, -1, status, route.diagnostic
                     + "\nGPS-запросы: приостановлены\nГромкость: без опроса"
@@ -386,6 +388,9 @@ public final class SpeedVolumeService extends Service implements LocationListene
         return "\n\nФоновая работа:"
                 + "\nЦиклы всего / в фоне: " + evaluations + " / " + backgroundEvaluations
                 + "\nПринято GPS-скоростей в фоне: " + backgroundFixes
+                + "\nАвтовосстановлений GPS (попыток): " + gpsSession.recoveryAttempts()
+                + "\nGPS восстанавливается: " + (gpsSession.recovering() ? "да" : "нет")
+                + "\nПоследний сбой восстановления GPS: " + (gpsSession.recoveryError().isEmpty() ? "нет" : gpsSession.recoveryError())
                 + "\nПоследняя GPS-скорость: " + (lastAcceptedFix < 0 ? "ещё нет" : ((time - lastAcceptedFix) / 1_000) + " с назад")
                 + "\nНаибольший интервал активных циклов: " + (largestEvaluationGap / 1_000) + " с"
                 + "\nКоманды громкости всего: " + writesRequested
