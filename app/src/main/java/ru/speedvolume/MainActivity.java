@@ -71,6 +71,8 @@ public final class MainActivity extends Activity implements LiveState.Listener {
     }
 
     @Override protected void onStart() { super.onStart(); refreshBluetoothSummary(); LiveState.subscribe(this); }
+    @Override protected void onResume() { super.onResume(); LiveState.uiResumed = true; }
+    @Override protected void onPause() { LiveState.uiResumed = false; super.onPause(); }
     @Override protected void onStop() { LiveState.unsubscribe(this); super.onStop(); }
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putInt("preview", preview.getProgress());
@@ -506,14 +508,23 @@ public final class MainActivity extends Activity implements LiveState.Listener {
     }
 
     private void showBluetoothDiagnostic() {
-        String report = "Speed Volume " + BuildConfig.VERSION_NAME + "\n" + LiveState.current.bluetoothDiagnostic;
+        android.os.PowerManager power = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+        android.app.ActivityManager activity = (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
+        String report = "Speed Volume " + BuildConfig.VERSION_NAME + "\n"
+                + "Устройство: " + Build.MANUFACTURER + " " + Build.MODEL + "\n"
+                + "Прошивка: " + Build.DISPLAY + "\n"
+                + "Экран включён: " + (power.isInteractive() ? "да" : "нет") + "\n"
+                + "Энергосбережение: " + (power.isPowerSaveMode() ? "да" : "нет") + "\n"
+                + "Исключение из оптимизации батареи: " + (power.isIgnoringBatteryOptimizations(getPackageName()) ? "да" : "нет") + "\n"
+                + "Ограничение фоновой работы: " + (Build.VERSION.SDK_INT >= 28 && activity.isBackgroundRestricted() ? "да" : "нет") + "\n"
+                + LiveState.current.bluetoothDiagnostic;
         ScrollView scroll = new ScrollView(this);
         TextView details = text(report, 13, TEXT, false);
         details.setTypeface(Typeface.MONOSPACE);
         details.setTextIsSelectable(true);
         details.setPadding(dp(20), dp(12), dp(20), dp(8));
         scroll.addView(details);
-        new AlertDialog.Builder(this).setTitle("Диагностика Bluetooth").setView(scroll)
+        new AlertDialog.Builder(this).setTitle("Диагностика работы").setView(scroll)
                 .setPositiveButton("Закрыть", null)
                 .setNeutralButton("Скопировать", (dialog, which) -> {
                     android.content.ClipboardManager clipboard = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);

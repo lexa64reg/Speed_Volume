@@ -64,6 +64,20 @@ public final class SpeedVolumeService extends Service implements LocationListene
     private long audioErrorUntil;
     private int riseIntervalMs;
     private int fallIntervalMs;
+    private long evaluations;
+    private long backgroundEvaluations;
+    private long backgroundFixes;
+    private long lastAcceptedFix = -1;
+    private long lastEvaluation = -1;
+    private long largestEvaluationGap;
+    private long writesRequested;
+    private long writesConfirmed;
+    private long writesRejected;
+    private long backgroundWritesRequested;
+    private long backgroundWritesConfirmed;
+    private long backgroundWritesRejected;
+    private boolean lastWriteWasBackground;
+    private String lastWriteMethod = "нет";
 
     private final SharedPreferences.OnSharedPreferenceChangeListener preferenceListener = (prefs, key) -> {
         curve = settings.curve();
@@ -74,15 +88,7 @@ public final class SpeedVolumeService extends Service implements LocationListene
 
     private final Runnable ticker = new Runnable() {
         @Override public void run() {
-            if (!running) return;
-            evaluating = true;
-            evaluateAgain = false;
-            try { evaluate(); }
-            finally { evaluating = false; }
-            if (running) {
-                handler.removeCallbacks(this);
-                handler.postDelayed(this, evaluateAgain ? 0 : gpsSession.nextCheckDelayMs());
-            }
+            evaluateNow();
         }
     };
     private final Runnable connectionRecheck = this::requestEvaluation;
@@ -192,6 +198,17 @@ public final class SpeedVolumeService extends Service implements LocationListene
         handler.post(ticker);
     }
 
+    private void evaluateNow() {
+        if (!running) return;
+        if (evaluating) { evaluateAgain = true; return; }
+        handler.removeCallbacks(ticker);
+        evaluating = true;
+        evaluateAgain = false;
+        try { evaluate(); }
+        finally { evaluating = false; }
+        if (running) handler.postDelayed(ticker, evaluateAgain ? 0 : gpsSession.nextCheckDelayMs());
+    }
+
     @SuppressLint("MissingPermission")
     private void subscribeToGps() {
         location.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1_000, 0, this, Looper.getMainLooper());
@@ -205,6 +222,12 @@ public final class SpeedVolumeService extends Service implements LocationListene
 
     private void evaluate() {
         long time = now();
+        evaluations++;
+        if (!LiveState.uiResumed) backgroundEvaluations++;
+        if (lastEvaluation >= 0 && gpsSession.active()) {
+            largestEvaluationGap = Math.max(largestEvaluationGap, time - lastEvaluation);
+        }
+        lastEvaluation = time;
         if (!hasLocationPermission()) {
             stopMessage = "Доступ к точному местоположению отозван";
             gpsSession.stop();
@@ -247,7 +270,14 @@ public final class SpeedVolumeService extends Service implements LocationListene
         boolean error = time < audioErrorUntil;
         boolean allowed = fresh && route.bluetooth && normalMode && music && !fixed && !settling && !error;
         int target = fresh ? curve.targetIndex(gpsSession.speedKmh(), minimum, maximum, current) : -1;
+        int confirmedBefore = ramp.appliedWrites();
+        int rejectedBefore = ramp.rejectedWrites();
         int next = ramp.next(time, current, muted, target, allowed, riseIntervalMs, fallIntervalMs);
+        if (ramp.appliedWrites() > confirmedBefore) {
+            writesConfirmed++;
+            if (lastWriteWasBackground) backgroundWritesConfirmed++;
+        }
+        if (ramp.rejectedWrites() > rejectedBefore) recordRejectedWrite();
         if (next >= 0) {
             MediaRouteDetector.Route confirmed = routes.current(settings);
             if (!confirmed.selectedConnected) {
@@ -257,9 +287,18 @@ public final class SpeedVolumeService extends Service implements LocationListene
             }
             if (confirmed.bluetooth && confirmed.key.equals(route.key)) {
                 try {
-                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0);
+                    writesRequested++;
+                    lastWriteWasBackground = !LiveState.uiResumed;
+                    if (lastWriteWasBackground) backgroundWritesRequested++;
+                    VolumeRamp.WriteMethod method = ramp.writeMethod();
+                    lastWriteMethod = method == VolumeRamp.WriteMethod.RELATIVE ? "пошаговая" : "абсолютная";
+                    if (method == VolumeRamp.WriteMethod.RELATIVE) {
+                        audio.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                                next > current ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER, 0);
+                    } else audio.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0);
                 } catch (SecurityException | IllegalArgumentException e) {
                     ramp.writeFailed(current, time);
+                    recordRejectedWrite();
                     audioError = "Android ограничил изменение громкости";
                     audioErrorUntil = time + 10_000;
                     error = true;
@@ -281,15 +320,17 @@ public final class SpeedVolumeService extends Service implements LocationListene
         else if (ramp.manualRemaining(time) > 0) {
             status = "Ручная громкость · пауза " + ((ramp.manualRemaining(time) + 999) / 1_000) + " с";
         } else if (error) status = audioError;
+        else if (target != current && ramp.unconfirmedWrites() > 0) status = "Android не подтвердил изменение громкости";
         else status = "Автоматика работает";
 
-        boolean adjusting = allowed && !error && !settling && !ramp.userMuted() && ramp.manualRemaining(time) == 0;
+        boolean adjusting = allowed && !error && !settling && !ramp.userMuted() && ramp.manualRemaining(time) == 0
+                && (target == current || ramp.unconfirmedWrites() == 0);
         int percent = maximum > minimum ? (int) Math.round((current - minimum) * 100.0 / (maximum - minimum)) : 0;
         int targetPercent = fresh ? (int) Math.round(curve.percentAt(gpsSession.speedKmh())) : -1;
         LiveState.publish(new LiveState.Snapshot(true, fresh, true, route.selectedConnected, adjusting,
                 fresh ? gpsSession.speedKmh() : Double.NaN, percent, targetPercent, status,
                 route.diagnostic + "\nGPS-запросы: активны\nАктивное медиа: " + (music ? "да" : "нет")
-                        + "\nСостояние: " + status));
+                        + "\nСостояние: " + status + diagnostics(time)));
         String line = fresh ? String.format(Locale.forLanguageTag("ru"), "%.0f км/ч · %d %% · %s",
                 gpsSession.speedKmh(), percent, status) : status;
         updateNotification(line, gpsChanged);
@@ -308,7 +349,7 @@ public final class SpeedVolumeService extends Service implements LocationListene
                 Double.NaN, -1, -1, status, route.diagnostic
                     + "\nGPS-запросы: приостановлены\nГромкость: без опроса"
                     + "\nКонтроль подключения: системные события и резервная проверка раз в 30 с"
-                    + "\nСостояние: " + status));
+                    + "\nСостояние: " + status + diagnostics(now())));
         updateNotification(status, true);
     }
 
@@ -324,10 +365,34 @@ public final class SpeedVolumeService extends Service implements LocationListene
 
     @Override public void onLocationChanged(Location fix) {
         if (!running || !gpsSession.active() || !fix.hasSpeed() || !fix.hasAccuracy()) return;
-        gpsSession.accept(fix.getSpeed(), fix.getAccuracy(), fix.hasSpeedAccuracy()
+        boolean accepted = gpsSession.accept(fix.getSpeed(), fix.getAccuracy(), fix.hasSpeedAccuracy()
                         ? fix.getSpeedAccuracyMetersPerSecond() : Double.NaN,
                 fix.getElapsedRealtimeNanos() / 1_000_000, now());
-        requestEvaluation();
+        if (accepted) {
+            lastAcceptedFix = fix.getElapsedRealtimeNanos() / 1_000_000;
+            if (!LiveState.uiResumed) backgroundFixes++;
+        }
+        // Finish the control step inside the location callback, while Android's location
+        // wake-up is still in effect. An extra posted task could be deferred after sleep.
+        evaluateNow();
+    }
+
+    private void recordRejectedWrite() {
+        writesRejected++;
+        if (lastWriteWasBackground) backgroundWritesRejected++;
+    }
+
+    private String diagnostics(long time) {
+        return "\n\nФоновая работа:"
+                + "\nЦиклы всего / в фоне: " + evaluations + " / " + backgroundEvaluations
+                + "\nПринято GPS-скоростей в фоне: " + backgroundFixes
+                + "\nПоследняя GPS-скорость: " + (lastAcceptedFix < 0 ? "ещё нет" : ((time - lastAcceptedFix) / 1_000) + " с назад")
+                + "\nНаибольший интервал активных циклов: " + (largestEvaluationGap / 1_000) + " с"
+                + "\nКоманды громкости всего: " + writesRequested
+                + "\nПодтверждено / без подтверждения: " + writesConfirmed + " / " + writesRejected
+                + "\nВ фоне: команд / подтверждено / без подтверждения: " + backgroundWritesRequested
+                    + " / " + backgroundWritesConfirmed + " / " + backgroundWritesRejected
+                + "\nПоследний способ: " + lastWriteMethod;
     }
 
     @Override public void onProviderDisabled(String provider) { requestEvaluation(); }

@@ -4,6 +4,8 @@ import java.util.concurrent.CopyOnWriteArraySet;
 
 /** Process-local state: never persist an enabled switch after Android stops the service. */
 final class LiveState {
+    // Diagnostic only. Volume automation must never depend on activity focus.
+    static volatile boolean uiResumed;
     interface Listener { void changed(Snapshot state); }
 
     static final class Snapshot {

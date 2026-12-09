@@ -111,5 +111,100 @@ public class VolumeRampTest {
         assertEquals(-1, ramp.next(3_000, 6, false, 12, true, 5_000, 1_000));
         assertEquals(7, ramp.next(4_000, 6, false, 12, true, 1_000, 1_000));
     }
+
+    @Test public void backgroundAbsoluteVolumeBlockDoesNotPreventRelativeControl() {
+        VolumeRamp ramp = new VolumeRamp(5, false);
+        SimulatedAudio audio = new SimulatedAudio(5, true, false);
+        for (long time = 0; time <= 12_000; time += 1_000) {
+            int next = ramp.next(time, audio.current, false, 10, true, 2_000, 1_000);
+            if (next >= 0) audio.apply(next, ramp.writeMethod());
+        }
+        assertEquals(10, audio.current);
+        assertEquals(5, ramp.appliedWrites());
+        assertEquals(0, ramp.rejectedWrites());
+        assertEquals(0, audio.absoluteCalls);
+    }
+
+    @Test public void rejectedRelativeCommandSwitchesToAbsoluteAndKeepsWorkingMethod() {
+        VolumeRamp ramp = new VolumeRamp(5, false);
+        SimulatedAudio audio = new SimulatedAudio(5, false, true);
+        for (long time = 0; time <= 17_000; time += 1_000) {
+            int next = ramp.next(time, audio.current, false, 8, true, 2_000, 1_000);
+            if (next >= 0) audio.apply(next, ramp.writeMethod());
+        }
+        assertEquals(8, audio.current);
+        assertEquals(1, audio.relativeCalls);
+        assertEquals(3, audio.absoluteCalls);
+        assertEquals(1, ramp.rejectedWrites());
+        assertEquals(3, ramp.appliedWrites());
+        assertEquals(0, ramp.unconfirmedWrites());
+    }
+
+    @Test public void silentlyIgnoredCommandsAreReportedRatherThanCountedAsSuccess() {
+        VolumeRamp ramp = new VolumeRamp(5, false);
+        SimulatedAudio audio = new SimulatedAudio(5, false, false);
+        for (long time = 0; time <= 12_000; time += 1_000) {
+            int next = ramp.next(time, audio.current, false, 10, true, 2_000, 1_000);
+            if (next >= 0) audio.apply(next, ramp.writeMethod());
+        }
+        assertEquals(5, audio.current);
+        assertEquals(0, ramp.appliedWrites());
+        assertEquals(2, ramp.rejectedWrites());
+        assertEquals(2, ramp.unconfirmedWrites());
+        assertEquals(1, audio.relativeCalls);
+        assertEquals(1, audio.absoluteCalls);
+    }
+
+    @Test public void asynchronousAcknowledgementDoesNotTriggerFallbackTooEarly() {
+        VolumeRamp ramp = new VolumeRamp(5, false);
+        assertEquals(6, ramp.next(2_000, 5, false, 10, true, 2_000, 1_000));
+        assertEquals(VolumeRamp.WriteMethod.RELATIVE, ramp.writeMethod());
+        assertEquals(-1, ramp.next(3_000, 5, false, 10, true, 2_000, 1_000));
+        assertEquals(0, ramp.rejectedWrites());
+        assertEquals(-1, ramp.next(3_500, 6, false, 10, true, 2_000, 1_000));
+        assertEquals(1, ramp.appliedWrites());
+        assertEquals(VolumeRamp.WriteMethod.RELATIVE, ramp.writeMethod());
+    }
+
+    @Test public void thrownAudioErrorAlsoSelectsFallbackMethod() {
+        VolumeRamp ramp = new VolumeRamp(5, false);
+        assertEquals(6, ramp.next(2_000, 5, false, 10, true, 2_000, 1_000));
+        ramp.writeFailed(5, 2_000);
+        assertEquals(1, ramp.rejectedWrites());
+        assertEquals(1, ramp.unconfirmedWrites());
+        assertEquals(6, ramp.next(12_000, 5, false, 10, true, 2_000, 1_000));
+        assertEquals(VolumeRamp.WriteMethod.ABSOLUTE, ramp.writeMethod());
+    }
+
+    @Test public void manualMuteStillHasPriorityAfterAnUnappliedWrite() {
+        VolumeRamp ramp = new VolumeRamp(5, false);
+        ramp.next(2_000, 5, false, 10, true, 2_000, 1_000);
+        ramp.next(4_000, 5, false, 10, true, 2_000, 1_000);
+        ramp.next(5_000, 0, true, 10, true, 2_000, 1_000);
+        assertTrue(ramp.userMuted());
+        assertEquals(-1, ramp.next(100_000, 0, true, 10, true, 2_000, 1_000));
+    }
+
+    private static final class SimulatedAudio {
+        int current;
+        int relativeCalls;
+        int absoluteCalls;
+        final boolean relativeWorks;
+        final boolean absoluteWorks;
+        SimulatedAudio(int current, boolean relativeWorks, boolean absoluteWorks) {
+            this.current = current;
+            this.relativeWorks = relativeWorks;
+            this.absoluteWorks = absoluteWorks;
+        }
+        void apply(int target, VolumeRamp.WriteMethod method) {
+            if (method == VolumeRamp.WriteMethod.RELATIVE) {
+                relativeCalls++;
+                if (relativeWorks) current += Integer.signum(target - current);
+            } else {
+                absoluteCalls++;
+                if (absoluteWorks) current = target;
+            }
+        }
+    }
 }
 
