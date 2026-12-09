@@ -415,19 +415,20 @@ public final class MainActivity extends Activity implements LiveState.Listener {
         TextView heading = text(title, 15, TEXT, true);
         heading.setPadding(0, dp(18), 0, dp(4));
         parent.addView(heading);
-        int seconds = rising ? settings.riseSeconds() : settings.fallSeconds();
-        TextView label = text(stepText(seconds), 14, MUTED, false);
+        int intervalMs = rising ? settings.riseIntervalMs() : settings.fallIntervalMs();
+        TextView label = text(stepText(intervalMs), 14, MUTED, false);
         parent.addView(label);
         SeekBar slider = seekBar();
-        slider.setContentDescription(title + ": интервал от 1 до 10 секунд на один шаг");
-        slider.setMax(9);
-        slider.setProgress(seconds - 1);
+        slider.setContentDescription(title + ": интервал 0,5 секунды или от 1 до 10 секунд на один шаг");
+        slider.setMax(10);
+        slider.setProgress(intervalMs == 500 ? 0 : intervalMs / 1_000);
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
-                label.setText(stepText(progress + 1));
+                int selectedMs = progress == 0 ? 500 : progress * 1_000;
+                label.setText(stepText(selectedMs));
                 if (fromUser) {
-                    if (rising) settings.saveRiseSeconds(progress + 1);
-                    else settings.saveFallSeconds(progress + 1);
+                    if (rising) settings.saveRiseIntervalMs(selectedMs);
+                    else settings.saveFallIntervalMs(selectedMs);
                 }
             }
             @Override public void onStartTrackingTouch(SeekBar bar) { }
@@ -533,7 +534,9 @@ public final class MainActivity extends Activity implements LiveState.Listener {
                 }).show();
     }
 
-    private String stepText(int seconds) { return "Один шаг громкости каждые " + seconds + " с"; }
+    private String stepText(int intervalMs) {
+        return "Один шаг громкости каждые " + (intervalMs == 500 ? "0,5" : intervalMs / 1_000) + " с";
+    }
     private void toast(String message) { Toast.makeText(this, message, Toast.LENGTH_LONG).show(); }
     private int dp(float value) { return Math.round(value * getResources().getDisplayMetrics().density); }
 

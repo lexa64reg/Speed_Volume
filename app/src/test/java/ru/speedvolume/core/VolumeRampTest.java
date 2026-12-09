@@ -185,6 +185,105 @@ public class VolumeRampTest {
         assertEquals(-1, ramp.next(100_000, 0, true, 10, true, 2_000, 1_000));
     }
 
+    @Test public void relativeIncreaseCanApplyMoreThanOneReportedIndex() {
+        VolumeRamp ramp = new VolumeRamp(5, false);
+        assertEquals(6, ramp.next(2_000, 5, false, 15, true, 2_000, 1_000));
+        assertEquals(-1, ramp.next(3_000, 8, false, 15, true, 2_000, 1_000));
+        assertEquals(0, ramp.manualRemaining(3_000));
+        assertEquals(1, ramp.appliedWrites());
+        assertEquals(9, ramp.next(4_000, 8, false, 15, true, 2_000, 1_000));
+    }
+
+    @Test public void relativeDecreaseCanApplyMoreThanOneReportedIndex() {
+        VolumeRamp ramp = new VolumeRamp(15, false);
+        assertEquals(14, ramp.next(2_000, 15, false, 3, true, 2_000, 2_000));
+        assertEquals(-1, ramp.next(3_000, 10, false, 3, true, 2_000, 2_000));
+        assertEquals(0, ramp.manualRemaining(3_000));
+        assertEquals(9, ramp.next(4_000, 10, false, 3, true, 2_000, 2_000));
+    }
+
+    @Test public void delayedBluetoothFeedbackDoesNotStartManualPause() {
+        VolumeRamp ramp = new VolumeRamp(5, false);
+        assertEquals(6, ramp.next(2_000, 5, false, 15, true, 5_000, 5_000));
+        assertEquals(-1, ramp.next(2_500, 6, false, 15, true, 5_000, 5_000));
+        assertEquals(-1, ramp.next(3_000, 8, false, 15, true, 5_000, 5_000));
+        assertEquals(0, ramp.manualRemaining(3_000));
+        assertEquals(1, ramp.appliedWrites());
+        assertEquals(9, ramp.next(7_000, 8, false, 15, true, 5_000, 5_000));
+    }
+
+    @Test public void oppositeChangeDuringOwnWriteStillStartsManualPause() {
+        VolumeRamp ramp = new VolumeRamp(5, false);
+        ramp.next(2_000, 5, false, 15, true, 2_000, 1_000);
+        assertEquals(-1, ramp.next(2_500, 4, false, 15, true, 2_000, 1_000));
+        assertEquals(20_000, ramp.manualRemaining(2_500));
+        assertEquals(-1, ramp.next(22_499, 4, false, 15, true, 2_000, 1_000));
+        assertEquals(5, ramp.next(22_500, 4, false, 15, true, 2_000, 1_000));
+    }
+
+    @Test public void manualZeroDuringOwnDecreaseIsPreserved() {
+        VolumeRamp ramp = new VolumeRamp(10, false);
+        ramp.next(2_000, 10, false, 3, true, 2_000, 1_000);
+        assertEquals(-1, ramp.next(2_500, 0, true, 3, true, 2_000, 1_000));
+        assertTrue(ramp.userMuted());
+        assertEquals(-1, ramp.next(100_000, 0, true, 12, true, 2_000, 1_000));
+    }
+
+    @Test public void ownFeedbackWindowDoesNotHideLaterManualIncrease() {
+        VolumeRamp ramp = new VolumeRamp(5, false);
+        ramp.next(2_000, 5, false, 15, true, 5_000, 5_000);
+        ramp.next(2_500, 6, false, 15, true, 5_000, 5_000);
+        assertEquals(-1, ramp.next(4_001, 8, false, 15, true, 5_000, 5_000));
+        assertEquals(20_000, ramp.manualRemaining(4_001));
+    }
+
+    @Test public void halfSecondStepsWorkWithoutManualPause() {
+        VolumeRamp ramp = new VolumeRamp(5, false);
+        assertEquals(6, ramp.next(2_000, 5, false, 12, true, 500, 500));
+        assertEquals(-1, ramp.next(2_499, 6, false, 12, true, 500, 500));
+        assertEquals(7, ramp.next(2_500, 6, false, 12, true, 500, 500));
+        assertEquals(8, ramp.next(3_000, 7, false, 12, true, 500, 500));
+        assertEquals(0, ramp.manualRemaining(3_000));
+    }
+
+    @Test public void halfSecondDecreaseIsIndependentOfSlowerIncrease() {
+        VolumeRamp ramp = new VolumeRamp(5, false);
+        assertEquals(6, ramp.next(2_000, 5, false, 12, true, 2_000, 500));
+        assertEquals(5, ramp.next(2_500, 6, false, 2, true, 2_000, 500));
+        assertEquals(-1, ramp.next(3_000, 5, false, 12, true, 2_000, 500));
+        assertEquals(6, ramp.next(4_500, 5, false, 12, true, 2_000, 500));
+    }
+
+    @Test public void coarseRelativeStepDoesNotOscillateAroundCurveTarget() {
+        VolumeRamp ramp = new VolumeRamp(5, false);
+        assertEquals(6, ramp.next(2_000, 5, false, 8, true, 500, 500));
+        assertEquals(-1, ramp.next(2_500, 10, false, 8, true, 500, 500));
+        assertEquals(0, ramp.manualRemaining(2_500));
+        assertEquals(-1, ramp.next(20_000, 10, false, 8, true, 500, 500));
+        assertEquals(9, ramp.next(21_000, 10, false, 7, true, 500, 500));
+        assertEquals(-1, ramp.next(21_500, 5, false, 7, true, 500, 500));
+        assertEquals(6, ramp.next(22_000, 5, false, 8, true, 500, 500));
+    }
+
+    @Test public void halfSecondDeadlineIsNotPostponedByIntermediateCallbacks() {
+        VolumeRamp ramp = new VolumeRamp(5, false);
+        ramp.next(2_000, 5, false, 12, true, 500, 2_000);
+        assertEquals(500, ramp.nextCheckDelayMs(2_000, 5, 12, true, 500, 2_000));
+        ramp.next(2_200, 6, false, 12, true, 500, 2_000);
+        assertEquals(300, ramp.nextCheckDelayMs(2_200, 6, 12, true, 500, 2_000));
+        assertEquals(7, ramp.next(2_500, 6, false, 12, true, 500, 2_000));
+    }
+
+    @Test public void halfSecondSelectionDoesNotSpeedUpChecksDuringPauseOrAtTarget() {
+        VolumeRamp ramp = new VolumeRamp(5, false);
+        ramp.next(2_000, 5, false, 12, true, 500, 500);
+        ramp.next(2_500, 6, false, 12, true, 500, 500);
+        ramp.next(2_600, 4, false, 12, true, 500, 500);
+        assertEquals(1_000, ramp.nextCheckDelayMs(2_600, 4, 12, true, 500, 500));
+        assertEquals(1_000, ramp.nextCheckDelayMs(50_000, 4, 12, false, 500, 500));
+        assertEquals(1_000, ramp.nextCheckDelayMs(50_000, 4, 4, true, 500, 500));
+    }
+
     private static final class SimulatedAudio {
         int current;
         int relativeCalls;

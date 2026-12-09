@@ -44,12 +44,17 @@ final class AppSettings {
         preferences.edit().putString("curve", array.toString()).apply();
     }
 
-    int riseSeconds() {
-        return clampSeconds(preferences.getInt("rise_seconds", preferences.getInt("step_seconds", 2)));
+    int riseIntervalMs() {
+        int legacySeconds = clampSeconds(preferences.getInt("rise_seconds", preferences.getInt("step_seconds", 2)));
+        return clampIntervalMs(preferences.getInt("rise_interval_ms", legacySeconds * 1_000));
     }
-    int fallSeconds() { return clampSeconds(preferences.getInt("fall_seconds", 1)); }
-    void saveRiseSeconds(int value) { preferences.edit().putInt("rise_seconds", clampSeconds(value)).apply(); }
-    void saveFallSeconds(int value) { preferences.edit().putInt("fall_seconds", clampSeconds(value)).apply(); }
+    int fallIntervalMs() {
+        int legacySeconds = clampSeconds(preferences.getInt("fall_seconds", 1));
+        return clampIntervalMs(preferences.getInt("fall_interval_ms", legacySeconds * 1_000));
+    }
+    void saveRiseIntervalMs(int value) { preferences.edit().putInt("rise_interval_ms", clampIntervalMs(value)).apply(); }
+    void saveFallIntervalMs(int value) { preferences.edit().putInt("fall_interval_ms", clampIntervalMs(value)).apply(); }
+    private int clampIntervalMs(int value) { return value < 1_000 ? 500 : Math.min(10_000, value / 1_000 * 1_000); }
     private int clampSeconds(int value) { return Math.max(1, Math.min(10, value)); }
 
     boolean anyBluetoothDevice() { return preferences.getBoolean("any_bluetooth_device", true); }

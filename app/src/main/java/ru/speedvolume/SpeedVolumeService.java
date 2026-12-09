@@ -64,6 +64,7 @@ public final class SpeedVolumeService extends Service implements LocationListene
     private long audioErrorUntil;
     private int riseIntervalMs;
     private int fallIntervalMs;
+    private long volumeCheckDelayMs = GpsSession.ACTIVE_CHECK_MS;
     private long evaluations;
     private long backgroundEvaluations;
     private long backgroundFixes;
@@ -81,8 +82,8 @@ public final class SpeedVolumeService extends Service implements LocationListene
 
     private final SharedPreferences.OnSharedPreferenceChangeListener preferenceListener = (prefs, key) -> {
         curve = settings.curve();
-        riseIntervalMs = settings.riseSeconds() * 1_000;
-        fallIntervalMs = settings.fallSeconds() * 1_000;
+        riseIntervalMs = settings.riseIntervalMs();
+        fallIntervalMs = settings.fallIntervalMs();
         requestEvaluation();
     };
 
@@ -129,8 +130,8 @@ public final class SpeedVolumeService extends Service implements LocationListene
         routes = new MediaRouteDetector(this, audio, this::requestEvaluation);
         settings = new AppSettings(this);
         curve = settings.curve();
-        riseIntervalMs = settings.riseSeconds() * 1_000;
-        fallIntervalMs = settings.fallSeconds() * 1_000;
+        riseIntervalMs = settings.riseIntervalMs();
+        fallIntervalMs = settings.fallIntervalMs();
         gpsSession = new GpsSession(new GpsSession.Source() {
             @Override public void subscribe() { subscribeToGps(); }
             @Override public void unsubscribe() { unsubscribeFromGps(); }
@@ -206,7 +207,11 @@ public final class SpeedVolumeService extends Service implements LocationListene
         evaluateAgain = false;
         try { evaluate(); }
         finally { evaluating = false; }
-        if (running) handler.postDelayed(ticker, evaluateAgain ? 0 : gpsSession.nextCheckDelayMs());
+        if (running) {
+            long delay = gpsSession.nextCheckDelayMs();
+            if (gpsSession.active()) delay = Math.min(delay, volumeCheckDelayMs);
+            handler.postDelayed(ticker, evaluateAgain ? 0 : delay);
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -221,6 +226,7 @@ public final class SpeedVolumeService extends Service implements LocationListene
     }
 
     private void evaluate() {
+        volumeCheckDelayMs = GpsSession.ACTIVE_CHECK_MS;
         long time = now();
         evaluations++;
         if (!LiveState.uiResumed) backgroundEvaluations++;
@@ -273,6 +279,7 @@ public final class SpeedVolumeService extends Service implements LocationListene
         int confirmedBefore = ramp.appliedWrites();
         int rejectedBefore = ramp.rejectedWrites();
         int next = ramp.next(time, current, muted, target, allowed, riseIntervalMs, fallIntervalMs);
+        volumeCheckDelayMs = ramp.nextCheckDelayMs(time, current, target, allowed, riseIntervalMs, fallIntervalMs);
         if (ramp.appliedWrites() > confirmedBefore) {
             writesConfirmed++;
             if (lastWriteWasBackground) backgroundWritesConfirmed++;
