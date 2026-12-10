@@ -135,7 +135,7 @@ public class GpsSessionTest {
         RecordingSource source = new RecordingSource();
         GpsSession session = new GpsSession(source);
         assertTrue(BluetoothRoutePolicy.evaluate(false, Collections.singleton(CAR), Collections.emptyList(),
-                Collections.singletonList(new BluetoothRoutePolicy.Output(true, CAR)), false).allowed);
+                Collections.singletonList(new BluetoothRoutePolicy.Output(true, CAR)), false, false).allowed);
         boolean connected = BluetoothRoutePolicy.hasSelectedConnection(false, Collections.singleton(CAR), Collections.emptyList());
         session.reconcile(connected, true, 1_000);
         assertFalse(source.registered);

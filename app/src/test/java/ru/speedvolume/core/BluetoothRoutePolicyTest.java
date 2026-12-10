@@ -35,7 +35,7 @@ public class BluetoothRoutePolicyTest {
         assertFalse(evaluate(false, select(CAR), Collections.emptyList(), SPEAKER, false).allowed);
     }
 
-    @Test public void connectedIdleCarDoesNotPermitChangingPhoneSpeaker() {
+    @Test public void connectedIdleCarDoesNotPermitChangingActivePhoneSpeaker() {
         assertFalse(evaluate(false, select(CAR), devices(car(false)), SPEAKER, false).allowed);
     }
 
@@ -123,12 +123,57 @@ public class BluetoothRoutePolicyTest {
         assertTrue(evaluate(false, select(CAR.toLowerCase(java.util.Locale.ROOT)), devices(car(true)), SPEAKER, false).allowed);
     }
 
+    @Test public void pausedCarAllowsControlWhenAndroidReportsDefaultSpeaker() {
+        Decision result = BluetoothRoutePolicy.evaluate(false, select(CAR), devices(car(false)), SPEAKER, false, false);
+        assertTrue(result.allowed);
+        assertFalse(result.streaming);
+    }
+
+    @Test public void mediaConnectionAllowsControlBeforeAnyPlayerHasStarted() {
+        assertTrue(BluetoothRoutePolicy.evaluate(false, select(CAR), devices(car(false)),
+                Collections.emptyList(), false, false).allowed);
+    }
+
+    @Test public void silentConnectionDoesNotGuessAmongSelectedAndUnselectedDevices() {
+        assertFalse(BluetoothRoutePolicy.evaluate(false, select(CAR), devices(car(false), other(false)),
+                SPEAKER, false, false).allowed);
+        assertTrue(BluetoothRoutePolicy.evaluate(false, select(CAR, OTHER), devices(car(false), other(false)),
+                SPEAKER, false, false).allowed);
+    }
+
+    @Test public void anyDeviceModeAcceptsAnIdleMediaConnection() {
+        assertTrue(BluetoothRoutePolicy.evaluate(true, Collections.emptySet(), devices(car(false)),
+                SPEAKER, false, false).allowed);
+    }
+
+    @Test public void idleUnselectedOrDisconnectedCarStillCannotControlVolume() {
+        assertFalse(BluetoothRoutePolicy.evaluate(false, select(CAR), devices(other(false)),
+                SPEAKER, false, false).allowed);
+        assertFalse(BluetoothRoutePolicy.evaluate(false, select(CAR), Collections.emptyList(),
+                SPEAKER, false, false).allowed);
+        assertFalse(BluetoothRoutePolicy.evaluate(false, select(CAR), devices(car(false), other(false)),
+                Collections.singletonList(new Output(true, OTHER)), false, false).allowed);
+    }
+
+    @Test public void playbackPauseAndResumeKeepIdentityAndVolumeControl() {
+        Decision playing = BluetoothRoutePolicy.evaluate(false, select(CAR), devices(car(true)), SPEAKER, false, true);
+        Decision paused = BluetoothRoutePolicy.evaluate(false, select(CAR), devices(car(false)), SPEAKER, false, false);
+        Decision resumed = BluetoothRoutePolicy.evaluate(false, select(CAR), devices(car(true)), SPEAKER, false, true);
+        assertEquals(playing.key, paused.key);
+        assertEquals(paused.key, resumed.key);
+        VolumeRamp ramp = new VolumeRamp(50, false);
+        assertEquals(51, ramp.next(2_000, 50, false, 80, playing.allowed, 500, 500));
+        assertEquals(52, ramp.next(2_500, 51, false, 80, paused.allowed, 500, 500));
+        assertEquals(53, ramp.next(3_000, 52, false, 80, resumed.allowed, 500, 500));
+    }
+
     private static Endpoint car(boolean playing) { return new Endpoint(CAR, "Автомобиль", playing); }
     private static Endpoint other(boolean playing) { return new Endpoint(OTHER, "Другое устройство", playing); }
     private static List<Endpoint> devices(Endpoint... devices) { return Arrays.asList(devices); }
     private static Set<String> select(String... addresses) { return new HashSet<>(Arrays.asList(addresses)); }
     private static Decision evaluate(boolean any, Set<String> selection, List<Endpoint> connected,
                                      List<Output> routed, boolean legacy) {
-        return BluetoothRoutePolicy.evaluate(any, selection, connected, routed, legacy);
+        // Existing route checks describe active audio; idle cases pass false explicitly.
+        return BluetoothRoutePolicy.evaluate(any, selection, connected, routed, legacy, true);
     }
 }

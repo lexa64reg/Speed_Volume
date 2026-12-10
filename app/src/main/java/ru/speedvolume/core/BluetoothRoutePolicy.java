@@ -66,7 +66,7 @@ public final class BluetoothRoutePolicy {
 
     public static Decision evaluate(boolean anyDevice, Set<String> selected,
                                     List<Endpoint> connected, List<Output> mediaOutputs,
-                                    boolean legacyBluetoothRoute) {
+                                    boolean legacyBluetoothRoute, boolean mediaActive) {
         Set<String> selection = new HashSet<>();
         for (String address : selected) selection.add(normalizeAddress(address));
         selection.remove("");
@@ -112,12 +112,20 @@ public final class BluetoothRoutePolicy {
         if (anotherDevicePlaying || identifiedBluetoothRoute) {
             return blocked("other", "Медиа выводится на другое Bluetooth-устройство");
         }
-        boolean selectedConnected = anyDevice && !connected.isEmpty();
-        for (Endpoint endpoint : connected) selectedConnected |= selection.contains(endpoint.address);
-        return selectedConnected
-                ? blocked("idle", "Bluetooth подключён. Включите музыку через него")
-                : blocked("disconnected", anyDevice ? "Нет подключённого Bluetooth-аудио"
-                    : "Ожидание выбранного Bluetooth-устройства");
+        List<Endpoint> eligible = new ArrayList<>();
+        for (Endpoint endpoint : connected) {
+            if (anyDevice || selection.contains(endpoint.address)) eligible.add(endpoint);
+        }
+        if (eligible.isEmpty()) return blocked("disconnected", anyDevice ? "Нет подключённого Bluetooth-аудио"
+                : "Ожидание выбранного Bluetooth-устройства");
+        // A paused/stopped player often makes Android report its default speaker instead
+        // of a future media route. An unambiguous MEDIA-profile connection is sufficient.
+        // Active audio on another output still must not change the phone/wired volume.
+        if (mediaActive) return blocked("other_output", "Медиа выводится не на выбранное Bluetooth-аудио");
+        if (!anyDevice && eligible.size() != connected.size()) {
+            return blocked("unidentified", "Не удалось определить, какое Bluetooth-устройство выводит медиа");
+        }
+        return accepted(eligible, false);
     }
 
     private static Decision accepted(List<Endpoint> endpoints, boolean streaming) {

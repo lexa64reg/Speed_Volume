@@ -155,8 +155,12 @@ final class MediaRouteDetector implements AutoCloseable {
             List<BluetoothRoutePolicy.Endpoint> connected = new ArrayList<>(endpoints.values());
             boolean selectedConnected = BluetoothRoutePolicy.hasSelectedConnection(settings.anyBluetoothDevice(),
                     settings.bluetoothDevices(), connected);
+            // Playback is never required. It only prevents treating an active phone/wired
+            // output as a silent, connected Bluetooth route when Android gives no BT route.
+            boolean mediaActive = audio.isMusicActive();
             BluetoothRoutePolicy.Decision decision = BluetoothRoutePolicy.evaluate(settings.anyBluetoothDevice(),
-                    settings.bluetoothDevices(), connected, outputs, legacyBluetooth);
+                    settings.bluetoothDevices(), connected, outputs, legacyBluetooth, mediaActive);
+            details.append("\nАктивное медиа: ").append(mediaActive ? "да" : "нет (для регулировки не требуется)");
             details.append("\nВыбранное аудиоустройство подключено: ").append(selectedConnected ? "да" : "нет");
             details.append("\nРезультат: ").append(decision.message);
             return new Route(decision.allowed, selectedConnected, decision.streaming, decision.key, decision.message, details.toString());

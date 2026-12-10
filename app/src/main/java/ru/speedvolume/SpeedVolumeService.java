@@ -271,11 +271,10 @@ public final class SpeedVolumeService extends Service implements LocationListene
         }
         boolean fresh = gpsSession.ready(time);
         boolean normalMode = audio.getMode() == AudioManager.MODE_NORMAL;
-        boolean music = audio.isMusicActive() || route.streaming;
         boolean fixed = audio.isVolumeFixed() || maximum <= minimum;
         boolean settling = time < routeReadyAt || time < noisyUntil;
         boolean error = time < audioErrorUntil;
-        boolean allowed = fresh && route.bluetooth && normalMode && music && !fixed && !settling && !error;
+        boolean allowed = fresh && route.bluetooth && normalMode && !fixed && !settling && !error;
         int target = fresh ? curve.targetIndex(gpsSession.speedKmh(), minimum, maximum, current) : -1;
         int confirmedBefore = ramp.appliedWrites();
         int rejectedBefore = ramp.rejectedWrites();
@@ -321,7 +320,6 @@ public final class SpeedVolumeService extends Service implements LocationListene
         else if (fixed) status = "Устройство не позволяет менять громкость";
         else if (!normalMode) status = "Пауза на время звонка или связи";
         else if (ramp.userMuted()) status = "Звук выключен вручную";
-        else if (!music) status = "Включите музыку в своём плеере";
         else if (error) status = audioError;
         else if (target != current && ramp.unconfirmedWrites() > 0) status = "Android не подтвердил изменение громкости";
         else status = "Автоматика работает";
@@ -332,7 +330,7 @@ public final class SpeedVolumeService extends Service implements LocationListene
         int targetPercent = fresh ? (int) Math.round(curve.percentAt(gpsSession.speedKmh())) : -1;
         LiveState.publish(new LiveState.Snapshot(true, fresh, true, route.selectedConnected, adjusting,
                 fresh ? gpsSession.speedKmh() : Double.NaN, percent, targetPercent, status,
-                route.diagnostic + "\nGPS-запросы: активны\nАктивное медиа: " + (music ? "да" : "нет")
+                route.diagnostic + "\nGPS-запросы: активны\nВоспроизведение музыки для регулировки: не требуется"
                         + "\nШкала медиа Android: " + minimum + "…" + maximum + "; сейчас " + current
                         + "\nМинимальная ступень Android: " + (maximum > minimum
                             ? String.format(Locale.forLanguageTag("ru"), "%.2f %%", 100.0 / (maximum - minimum)) : "фиксированная")
