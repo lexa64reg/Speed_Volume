@@ -61,5 +61,23 @@ public class VolumeCurveTest {
         assertEquals(6, linear.targetIndex(54, 0, 10, 6));
         assertEquals(5, linear.targetIndex(53, 0, 10, 6));
     }
+
+    @Test public void minimumPointRoundsUpAndCannotBeRetainedBelowByHysteresis() {
+        VolumeCurve curve = new VolumeCurve(Arrays.asList(new VolumeCurve.Point(0, 30), new VolumeCurve.Point(100, 90)));
+        assertEquals(5, curve.targetIndex(0, 0, 15, 4));
+        assertEquals(5, curve.targetIndex(0.1, 0, 15, 4));
+        assertTrue(curve.targetIndex(0, 0, 15, 4) * 100.0 / 15 >= 30);
+    }
+
+    @Test public void fineScaleNeverRoundsBelowMinimumCurveVolume() {
+        assertEquals(38, curve.targetIndex(0, 0, 150, 37));
+        assertEquals(38, curve.targetIndex(0, 0, 150, 38));
+    }
+
+    @Test public void intentionallyDescendingCurveStillUsesItsConfiguredPoints() {
+        VolumeCurve descending = new VolumeCurve(Arrays.asList(new VolumeCurve.Point(0, 50), new VolumeCurve.Point(100, 30)));
+        assertEquals(50, descending.targetIndex(0, 0, 100, 70));
+        assertEquals(30, descending.targetIndex(100, 0, 100, 70));
+    }
 }
 

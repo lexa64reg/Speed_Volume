@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
+import ru.speedvolume.core.AutomationCommand;
 import ru.speedvolume.core.VolumeCurve;
 
 public final class MainActivity extends Activity implements LiveState.Listener {
@@ -59,6 +60,7 @@ public final class MainActivity extends Activity implements LiveState.Listener {
     private CurveView chart;
     private LinearLayout pointRows;
     private SeekBar preview;
+    private boolean requestedByAutomation;
 
     @Override public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -68,10 +70,19 @@ public final class MainActivity extends Activity implements LiveState.Listener {
         buildScreen();
         if (savedInstanceState != null) preview.setProgress(savedInstanceState.getInt("preview", 60));
         refreshCurve();
+        requestedByAutomation = savedInstanceState == null
+                && AutomationCommand.ACTION_START.equals(getIntent().getAction());
     }
 
     @Override protected void onStart() { super.onStart(); refreshBluetoothSummary(); LiveState.subscribe(this); }
-    @Override protected void onResume() { super.onResume(); LiveState.uiResumed = true; }
+    @Override protected void onResume() {
+        super.onResume();
+        LiveState.uiResumed = true;
+        if (requestedByAutomation) {
+            requestedByAutomation = false;
+            requestStart();
+        }
+    }
     @Override protected void onPause() { LiveState.uiResumed = false; super.onPause(); }
     @Override protected void onStop() { LiveState.unsubscribe(this); super.onStop(); }
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -227,7 +238,7 @@ public final class MainActivity extends Activity implements LiveState.Listener {
         behavior.addView(text("Плавность", 18, TEXT, true));
         addSmoothingControl(behavior, "Повышение громкости", true);
         addSmoothingControl(behavior, "Снижение громкости", false);
-        TextView rules = text("Нет выбранной магнитолы → GPS на паузе\nРучная громкость → пауза 20 с\nНет GPS → громкость сохранена\nРучное выключение звука → звук остаётся выключенным", 13, MUTED, false);
+        TextView rules = text("Нет выбранной магнитолы → GPS на паузе\nРучная громкость → плавный возврат к кривой\nНет GPS → громкость сохранена\nРучное выключение звука → звук остаётся выключенным", 13, MUTED, false);
         rules.setLineSpacing(dp(5), 1);
         rules.setPadding(0, dp(6), 0, 0);
         behavior.addView(rules);
@@ -407,7 +418,7 @@ public final class MainActivity extends Activity implements LiveState.Listener {
 
     private void showHelp() {
         new AlertDialog.Builder(this).setTitle("Как пользоваться")
-                .setMessage("1. Подключите Bluetooth автомобиля и выберите его для звука медиа.\n\n2. В разделе «Устройства Bluetooth» можно отметить несколько сохранённых магнитол или выбрать «Любое». Разрешите доступ «Устройства поблизости». Приложение проверяет передачу медиа и не переключает аудиовыход телефона. Одного сопряжения недостаточно.\n\n3. Настройте точки графика. Проценты относятся к шкале медиа Android; усилитель магнитолы может иметь отдельную регулировку. В разделе «Плавность» отдельно задаются интервалы повышения и снижения громкости.\n\n4. Включите музыку в своём плеере и запустите автоматику. GPS лучше принимает сигнал на улице.\n\nКогда ни одна выбранная магнитола не подключена для медиа, запросы GPS приостанавливаются. При подключении они возобновляются автоматически; приложение ждёт две свежие скорости. Пока магнитола подключена, пауза музыки не отключает GPS. В режиме «Любое» подключённые Bluetooth-наушники также включают GPS.\n\nПри выключенной автоматике и в ожидании магнитолы «Громкость сейчас» показывает прочерк без опроса громкости.\n\nСкорость сглаживается. При потере GPS громкость сохраняется. Кнопки громкости дают паузу на 20 секунд; ручное выключение звука сохраняется до ручного включения.\n\nПриложение работает с выключенным экраном и уведомлением. Если телефон останавливает его, разрешите работу в фоне в настройках батареи. После перезагрузки запуск ручной. Остановка автоматики оставляет текущую громкость.\n\nИнтернет не нужен. Координаты и история поездок не сохраняются.")
+                .setMessage("1. Подключите Bluetooth автомобиля и выберите его для звука медиа.\n\n2. В разделе «Устройства Bluetooth» можно отметить несколько сохранённых магнитол или выбрать «Любое». Разрешите доступ «Устройства поблизости». Приложение проверяет передачу медиа и не переключает аудиовыход телефона. Одного сопряжения недостаточно.\n\n3. Настройте точки графика. Проценты относятся к шкале медиа Android; усилитель магнитолы может иметь отдельную регулировку. В разделе «Плавность» отдельно задаются интервалы повышения и снижения громкости.\n\n4. Включите музыку в своём плеере и запустите автоматику. GPS лучше принимает сигнал на улице.\n\nКогда ни одна выбранная магнитола не подключена для медиа, запросы GPS приостанавливаются. При подключении они возобновляются автоматически; приложение ждёт две свежие скорости. Пока магнитола подключена, пауза музыки не отключает GPS. В режиме «Любое» подключённые Bluetooth-наушники также включают GPS.\n\nПри выключенной автоматике и в ожидании магнитолы «Громкость сейчас» показывает прочерк без опроса громкости.\n\nСкорость сглаживается. При потере GPS громкость сохраняется. Громкость меняется абсолютными значениями с шагом 1 % в пределах точности шкалы Android. Команды, имитирующие кнопки громкости, не используются. После ручного изменения регулировка продолжается с обычным интервалом, без паузы на 20 секунд. Ручное выключение звука сохраняется до ручного включения. Для MacroDroid доступны активности включения и остановки автоматики; инструкции опубликованы в README проекта.\n\nПриложение работает с выключенным экраном и уведомлением. Если телефон останавливает его, разрешите работу в фоне в настройках батареи. После перезагрузки запуск ручной. Остановка автоматики оставляет текущую громкость.\n\nИнтернет не нужен. Координаты и история поездок не сохраняются.")
                 .setPositiveButton("Понятно", null).show();
     }
 
@@ -419,7 +430,7 @@ public final class MainActivity extends Activity implements LiveState.Listener {
         TextView label = text(stepText(intervalMs), 14, MUTED, false);
         parent.addView(label);
         SeekBar slider = seekBar();
-        slider.setContentDescription(title + ": интервал 0,5 секунды или от 1 до 10 секунд на один шаг");
+        slider.setContentDescription(title + ": интервал 0,5 секунды или от 1 до 10 секунд на изменение на 1 процент");
         slider.setMax(10);
         slider.setProgress(intervalMs == 500 ? 0 : intervalMs / 1_000);
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -535,7 +546,7 @@ public final class MainActivity extends Activity implements LiveState.Listener {
     }
 
     private String stepText(int intervalMs) {
-        return "Один шаг громкости каждые " + (intervalMs == 500 ? "0,5" : intervalMs / 1_000) + " с";
+        return "Изменение на 1 % каждые " + (intervalMs == 500 ? "0,5" : intervalMs / 1_000) + " с";
     }
     private void toast(String message) { Toast.makeText(this, message, Toast.LENGTH_LONG).show(); }
     private int dp(float value) { return Math.round(value * getResources().getDisplayMetrics().density); }

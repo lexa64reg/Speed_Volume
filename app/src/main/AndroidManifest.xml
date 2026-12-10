@@ -28,6 +28,33 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity
+            android:name=".AutomationControlActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:showWhenLocked="true"
+            android:theme="@style/ControlTheme" />
+        <activity-alias
+            android:name=".StartAutomationActivity"
+            android:targetActivity=".AutomationControlActivity"
+            android:exported="true"
+            android:label="@string/automation_start_label">
+            <intent-filter>
+                <action android:name="ru.speedvolume.START" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".StopAutomationActivity"
+            android:targetActivity=".AutomationControlActivity"
+            android:exported="true"
+            android:label="@string/automation_stop_label">
+            <intent-filter>
+                <action android:name="ru.speedvolume.STOP" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity-alias>
         <service
             android:name=".SpeedVolumeService"
             android:exported="false"

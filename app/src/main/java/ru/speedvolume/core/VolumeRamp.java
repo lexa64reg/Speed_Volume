@@ -1,118 +1,94 @@
 package ru.speedvolume.core;
 
-/** One device command per interval, with explicit respect for external changes and mute. */
+/** Absolute volume commands, moving by one percentage point at the configured interval. */
 public final class VolumeRamp {
-    public enum WriteMethod { RELATIVE, ABSOLUTE }
-    public static final long MANUAL_HOLD_MS = 20_000;
+    private final int minimum;
+    private final int maximum;
     private int observed;
     private int pending = -1;
     private long pendingUntil;
     private long blockedUntil;
     private long lastWrite = -1;
-    private long manualUntil;
     private boolean userMuted;
     private boolean automaticZero;
-    private WriteMethod nextMethod = WriteMethod.RELATIVE;
-    private WriteMethod pendingMethod = WriteMethod.RELATIVE;
-    private int writeFrom;
-    private int writeGoal;
-    private int confirmedFrom;
-    private int confirmedTo;
-    private int confirmedGoal;
-    private WriteMethod confirmedMethod = WriteMethod.RELATIVE;
-    private boolean hasConfirmed;
-    private long feedbackUntil;
     private int appliedWrites;
     private int rejectedWrites;
     private int unconfirmedWrites;
 
-    public VolumeRamp(int current, boolean muted) { resync(current, muted, 0); }
+    public VolumeRamp(int current, boolean muted) { this(current, muted, 0, 100); }
+
+    public VolumeRamp(int current, boolean muted, int minimum, int maximum) {
+        if (minimum < 0 || maximum < minimum) throw new IllegalArgumentException("Invalid volume range");
+        this.minimum = minimum;
+        this.maximum = maximum;
+        resync(current, muted, 0);
+    }
 
     public void resync(int current, boolean muted, long now) {
         observed = current;
         pending = -1;
         userMuted = current == 0 || muted;
         automaticZero = false;
-        manualUntil = 0;
         blockedUntil = now + 2_000;
         lastWrite = -1;
         unconfirmedWrites = 0;
-        hasConfirmed = false;
-        feedbackUntil = 0;
     }
 
-    /** Returns -1 if no write should be made. Call only once for each observation. */
+    /** Returns an absolute index, or -1. External changes never start a manual hold timer. */
     public int next(long now, int current, boolean muted, int target, boolean allowed,
                     long riseInterval, long fallInterval) {
-        if (pending >= 0) {
-            if (matchesPending(current)) {
-                appliedWrites++;
-                unconfirmedWrites = 0;
-                observed = current;
-                automaticZero = current == 0;
-                confirmedFrom = writeFrom;
-                confirmedTo = current;
-                confirmedGoal = writeGoal;
-                confirmedMethod = pendingMethod;
-                hasConfirmed = true;
-                feedbackUntil = pendingUntil;
-                pending = -1;
-            } else if (current == observed && now < pendingUntil) {
-                // AudioManager can apply a write asynchronously. Never issue a second write yet.
-                return -1;
-            } else {
-                if (current == observed) {
-                    rejectPending();
-                    blockedUntil = Math.max(blockedUntil, now + 5_000);
-                }
-                pending = -1;
-            }
-        }
-        if (current != observed) {
+        if (pending >= 0 && current == pending) {
+            appliedWrites++;
             unconfirmedWrites = 0;
             observed = current;
-            if (matchesFeedback(now, current)) {
-                confirmedTo = current;
-                automaticZero = current == 0;
-            } else {
-                hasConfirmed = false;
-                feedbackUntil = 0;
-                automaticZero = false;
-                manualUntil = now + MANUAL_HOLD_MS;
-                userMuted = current == 0 || muted;
+            automaticZero = current == 0;
+            pending = -1;
+        } else if (current != observed) {
+            // Rebase immediately after a button press, another app or Bluetooth feedback.
+            observed = current;
+            pending = -1;
+            unconfirmedWrites = 0;
+            automaticZero = false;
+            userMuted = current == 0 || muted;
+        } else if (pending >= 0) {
+            if (muted && !automaticZero) {
+                pending = -1;
+                userMuted = true;
+            } else if (now < pendingUntil) return -1;
+            else {
+                rejectPending();
+                blockedUntil = Math.max(blockedUntil, now + 5_000);
             }
         }
         if (muted && !automaticZero) userMuted = true;
-        if (userMuted && current > 0 && !muted) {
-            userMuted = false;
-            manualUntil = now + MANUAL_HOLD_MS;
-            hasConfirmed = false;
-            feedbackUntil = 0;
-        }
+        if (userMuted && current > 0 && !muted) userMuted = false;
         long interval = interval(current, target, riseInterval, fallInterval);
-        if (!allowed || target < 0 || userMuted || now < manualUntil || now < blockedUntil
-                || (lastWrite >= 0 && now - lastWrite < interval) || target == current
-                || alreadyNearest(current, target)) {
-            return -1;
-        }
-        writeFrom = current;
-        writeGoal = target;
-        pending = current + Integer.signum(target - current);
-        pendingMethod = nextMethod;
+        if (!allowed || maximum <= minimum || target < minimum || target > maximum || userMuted
+                || now < blockedUntil || (lastWrite >= 0 && now - lastWrite < interval)
+                || target == current) return -1;
+        pending = nextIndex(current, target);
         pendingUntil = now + 2_000;
         lastWrite = now;
         return pending;
     }
 
-    /** Keep ordinary one-second checks except when a shorter control deadline is due. */
+    private int nextIndex(int current, int target) {
+        int direction = Integer.signum(target - current);
+        int percent = (int) Math.round((current - minimum) * 100.0 / (maximum - minimum));
+        int index = minimum + (int) Math.round((maximum - minimum) * (percent + direction) / 100.0);
+        // Never cross the requested curve target, even on the last, shorter step.
+        int next = direction > 0 ? Math.min(target, Math.max(current + 1, index))
+                : Math.max(target, Math.min(current - 1, index));
+        return Math.max(minimum, Math.min(maximum, next));
+    }
+
     public long nextCheckDelayMs(long now, int current, int target, boolean allowed,
                                  long riseInterval, long fallInterval) {
-        if (!allowed || target < 0 || userMuted || now < manualUntil || now < blockedUntil
-                || target == current || alreadyNearest(current, target)) return 1_000;
+        if (!allowed || maximum <= minimum || target < minimum || target > maximum || userMuted
+                || now < blockedUntil || target == current) return 1_000;
         long interval = interval(current, target, riseInterval, fallInterval);
         long remaining = lastWrite < 0 ? 0 : lastWrite + interval - now;
         if (pending >= 0 && remaining <= 0) {
-            // A delayed acknowledgement must not cause either repeated writes or a busy loop.
             remaining = Math.min(interval, Math.max(1, pendingUntil - now));
         }
         return Math.max(1, Math.min(1_000, remaining));
@@ -122,56 +98,22 @@ public final class VolumeRamp {
         return Math.max(500, target > current ? riseInterval : fallInterval);
     }
 
-    private boolean matchesPending(int current) {
-        // A nonzero curve target never authorizes treating an unexpected mute as our command.
-        if (current == 0 && writeGoal != 0) return false;
-        if (current == pending) return true;
-        // Relative commands use the device's step, which can span several reported indices.
-        return pendingMethod == WriteMethod.RELATIVE
-                && Integer.signum(current - writeFrom) == Integer.signum(pending - writeFrom);
-    }
-
-    private boolean matchesFeedback(long now, int current) {
-        // Bluetooth can report a second, quantized value for the same command. This window
-        // stays anchored to the command, and never grows with subsequent observations.
-        return hasConfirmed && now < feedbackUntil && confirmedMethod == WriteMethod.RELATIVE
-                && (current != 0 || confirmedGoal == 0)
-                && Integer.signum(current - confirmedFrom) == Integer.signum(confirmedTo - confirmedFrom);
-    }
-
-    private boolean alreadyNearest(int current, int target) {
-        // If a coarse device step overshot the curve, do not bounce between two indices
-        // when the current endpoint is closer. A curve target of zero remains explicit.
-        return hasConfirmed && nextMethod == WriteMethod.RELATIVE && confirmedMethod == WriteMethod.RELATIVE
-                && current == confirmedTo && target != 0 && Math.abs(confirmedTo - confirmedFrom) > 1
-                && Integer.signum(target - current) == -Integer.signum(confirmedTo - confirmedFrom)
-                && Math.abs(target - current) <= Math.abs(target - confirmedFrom);
-    }
-
     public void writeFailed(int current, long now) {
         if (pending >= 0) rejectPending();
         observed = current;
         pending = -1;
-        hasConfirmed = false;
-        feedbackUntil = 0;
         blockedUntil = now + 10_000;
     }
 
     public boolean userMuted() { return userMuted; }
-    public long manualRemaining(long now) { return Math.max(0, manualUntil - now); }
-    public WriteMethod writeMethod() { return pending >= 0 ? pendingMethod : nextMethod; }
+    public boolean rangeMatches(int minimum, int maximum) { return this.minimum == minimum && this.maximum == maximum; }
     public int appliedWrites() { return appliedWrites; }
     public int rejectedWrites() { return rejectedWrites; }
     public int unconfirmedWrites() { return unconfirmedWrites; }
 
     private void rejectPending() {
+        pending = -1;
         rejectedWrites++;
         unconfirmedWrites++;
-        hasConfirmed = false;
-        feedbackUntil = 0;
-        // Some vendor firmware silently rejects only absolute volume changes in background.
-        // Start with relative one-step changes and keep whichever public API is confirmed.
-        nextMethod = pendingMethod == WriteMethod.RELATIVE ? WriteMethod.ABSOLUTE : WriteMethod.RELATIVE;
     }
 }
-

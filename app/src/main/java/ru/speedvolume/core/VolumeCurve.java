@@ -72,8 +72,12 @@ public final class VolumeCurve {
     /** A small dead band around a step boundary prevents alternating volume steps. */
     public int targetIndex(double speedKmh, int minIndex, int maxIndex, int current) {
         int nominal = indexAt(speedKmh, minIndex, maxIndex);
+        int floorPercent = points.get(0).volume;
+        for (Point point : points) floorPercent = Math.min(floorPercent, point.volume);
+        int floorIndex = minIndex + (int) Math.ceil((maxIndex - minIndex) * floorPercent / 100.0);
+        nominal = Math.max(floorIndex, nominal);
         double exact = minIndex + (maxIndex - minIndex) * percentAt(speedKmh) / 100.0;
-        return current >= minIndex && current <= maxIndex && Math.abs(exact - current) <= 0.65
+        return current >= floorIndex && current <= maxIndex && Math.abs(exact - current) <= 0.65
                 ? current : nominal;
     }
 }

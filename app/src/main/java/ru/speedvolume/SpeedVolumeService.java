@@ -31,13 +31,14 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
 import java.util.Locale;
+import ru.speedvolume.core.AutomationCommand;
 import ru.speedvolume.core.GpsSession;
 import ru.speedvolume.core.VolumeCurve;
 import ru.speedvolume.core.VolumeRamp;
 
 public final class SpeedVolumeService extends Service implements LocationListener {
-    static final String ACTION_START = "ru.speedvolume.START";
-    static final String ACTION_STOP = "ru.speedvolume.STOP";
+    static final String ACTION_START = AutomationCommand.ACTION_START;
+    static final String ACTION_STOP = AutomationCommand.ACTION_STOP;
     private static final String CHANNEL = "automatic_volume";
     private static final int NOTIFICATION_ID = 10;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -262,10 +263,10 @@ public final class SpeedVolumeService extends Service implements LocationListene
         int minimum = Build.VERSION.SDK_INT >= 28 ? audio.getStreamMinVolume(AudioManager.STREAM_MUSIC) : 0;
         int maximum = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
         boolean muted = audio.isStreamMute(AudioManager.STREAM_MUSIC);
-        if (ramp == null || !route.key.equals(previousRoute)) {
+        if (ramp == null || !route.key.equals(previousRoute) || !ramp.rangeMatches(minimum, maximum)) {
             previousRoute = route.key;
             routeReadyAt = time + 3_000;
-            ramp = new VolumeRamp(current, muted);
+            ramp = new VolumeRamp(current, muted, minimum, maximum);
             ramp.resync(current, muted, time);
         }
         boolean fresh = gpsSession.ready(time);
@@ -297,12 +298,8 @@ public final class SpeedVolumeService extends Service implements LocationListene
                     writesRequested++;
                     lastWriteWasBackground = !LiveState.uiResumed;
                     if (lastWriteWasBackground) backgroundWritesRequested++;
-                    VolumeRamp.WriteMethod method = ramp.writeMethod();
-                    lastWriteMethod = method == VolumeRamp.WriteMethod.RELATIVE ? "пошаговая" : "абсолютная";
-                    if (method == VolumeRamp.WriteMethod.RELATIVE) {
-                        audio.adjustStreamVolume(AudioManager.STREAM_MUSIC,
-                                next > current ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER, 0);
-                    } else audio.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0);
+                    lastWriteMethod = "точная: " + current + " → " + next + " (" + minimum + "…" + maximum + ")";
+                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0);
                 } catch (SecurityException | IllegalArgumentException e) {
                     ramp.writeFailed(current, time);
                     recordRejectedWrite();
@@ -325,19 +322,21 @@ public final class SpeedVolumeService extends Service implements LocationListene
         else if (!normalMode) status = "Пауза на время звонка или связи";
         else if (ramp.userMuted()) status = "Звук выключен вручную";
         else if (!music) status = "Включите музыку в своём плеере";
-        else if (ramp.manualRemaining(time) > 0) {
-            status = "Ручная громкость · пауза " + ((ramp.manualRemaining(time) + 999) / 1_000) + " с";
-        } else if (error) status = audioError;
+        else if (error) status = audioError;
         else if (target != current && ramp.unconfirmedWrites() > 0) status = "Android не подтвердил изменение громкости";
         else status = "Автоматика работает";
 
-        boolean adjusting = allowed && !error && !settling && !ramp.userMuted() && ramp.manualRemaining(time) == 0
+        boolean adjusting = allowed && !error && !settling && !ramp.userMuted()
                 && (target == current || ramp.unconfirmedWrites() == 0);
         int percent = maximum > minimum ? (int) Math.round((current - minimum) * 100.0 / (maximum - minimum)) : 0;
         int targetPercent = fresh ? (int) Math.round(curve.percentAt(gpsSession.speedKmh())) : -1;
         LiveState.publish(new LiveState.Snapshot(true, fresh, true, route.selectedConnected, adjusting,
                 fresh ? gpsSession.speedKmh() : Double.NaN, percent, targetPercent, status,
                 route.diagnostic + "\nGPS-запросы: активны\nАктивное медиа: " + (music ? "да" : "нет")
+                        + "\nШкала медиа Android: " + minimum + "…" + maximum + "; сейчас " + current
+                        + "\nМинимальная ступень Android: " + (maximum > minimum
+                            ? String.format(Locale.forLanguageTag("ru"), "%.2f %%", 100.0 / (maximum - minimum)) : "фиксированная")
+                        + "\nРегулировка: абсолютная, шаг 1 % в пределах точности Android"
                         + "\nСостояние: " + status + diagnostics(time)));
         String line = fresh ? String.format(Locale.forLanguageTag("ru"), "%.0f км/ч · %d %% · %s",
                 gpsSession.speedKmh(), percent, status) : status;

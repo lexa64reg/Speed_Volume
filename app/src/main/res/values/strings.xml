@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="automation_start_label">Speed Volume: включить автоматику</string>
+    <string name="automation_stop_label">Speed Volume: остановить автоматику</string>
+    <string name="automation_starting">Включение автоматики…</string>
+    <string name="automation_start_failed">Android не подтвердил запуск. Откройте Speed Volume и проверьте разрешения.</string>
     <string name="percent_value">%1$d %%</string>
     <string name="preview_value">%1$d км/ч  →  %2$d %%</string>
     <string name="volume_value">Громкость: %1$d %%</string>
