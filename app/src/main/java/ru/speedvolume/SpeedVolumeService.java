@@ -35,6 +35,7 @@ import ru.speedvolume.core.AutomationCommand;
 import ru.speedvolume.core.GpsSession;
 import ru.speedvolume.core.VolumeCurve;
 import ru.speedvolume.core.VolumeRamp;
+import ru.speedvolume.core.VolumeWriteStrategy;
 
 public final class SpeedVolumeService extends Service implements LocationListener {
     static final String ACTION_START = AutomationCommand.ACTION_START;
@@ -43,6 +44,8 @@ public final class SpeedVolumeService extends Service implements LocationListene
     private static final int NOTIFICATION_ID = 10;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private AudioManager audio;
+    private MediaVolumeWriter volumeWriter;
+    private final VolumeWriteStrategy writeStrategy = new VolumeWriteStrategy();
     private LocationManager location;
     private NotificationManager notifications;
     private MediaRouteDetector routes;
@@ -126,6 +129,7 @@ public final class SpeedVolumeService extends Service implements LocationListene
     @Override public void onCreate() {
         super.onCreate();
         audio = (AudioManager) getSystemService(AUDIO_SERVICE);
+        volumeWriter = new MediaVolumeWriter(this, audio);
         location = (LocationManager) getSystemService(LOCATION_SERVICE);
         notifications = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         routes = new MediaRouteDetector(this, audio, this::requestEvaluation);
@@ -281,10 +285,15 @@ public final class SpeedVolumeService extends Service implements LocationListene
         int next = ramp.next(time, current, muted, target, allowed, riseIntervalMs, fallIntervalMs);
         volumeCheckDelayMs = ramp.nextCheckDelayMs(time, current, target, allowed, riseIntervalMs, fallIntervalMs);
         if (ramp.appliedWrites() > confirmedBefore) {
+            writeStrategy.confirmed();
             writesConfirmed++;
             if (lastWriteWasBackground) backgroundWritesConfirmed++;
         }
-        if (ramp.rejectedWrites() > rejectedBefore) recordRejectedWrite();
+        if (ramp.rejectedWrites() > rejectedBefore) {
+            writeStrategy.rejected();
+            volumeWriter.suspend();
+            recordRejectedWrite();
+        }
         if (next >= 0) {
             MediaRouteDetector.Route confirmed = routes.current(settings);
             if (!confirmed.selectedConnected) {
@@ -297,10 +306,13 @@ public final class SpeedVolumeService extends Service implements LocationListene
                     writesRequested++;
                     lastWriteWasBackground = !LiveState.uiResumed;
                     if (lastWriteWasBackground) backgroundWritesRequested++;
-                    lastWriteMethod = "точная: " + current + " → " + next + " (" + minimum + "…" + maximum + ")";
-                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0);
-                } catch (SecurityException | IllegalArgumentException e) {
+                    VolumeWriteStrategy.Method method = writeStrategy.requested(lastWriteWasBackground);
+                    lastWriteMethod = writeMethodName(method) + ": " + current + " → " + next + " (" + minimum + "…" + maximum + ")";
+                    volumeWriter.write(next, method);
+                } catch (SecurityException | IllegalArgumentException | IllegalStateException e) {
                     ramp.writeFailed(current, time);
+                    writeStrategy.rejected();
+                    volumeWriter.suspend();
                     recordRejectedWrite();
                     audioError = "Android ограничил изменение громкости";
                     audioErrorUntil = time + 10_000;
@@ -334,7 +346,7 @@ public final class SpeedVolumeService extends Service implements LocationListene
                         + "\nШкала медиа Android: " + minimum + "…" + maximum + "; сейчас " + current
                         + "\nМинимальная ступень Android: " + (maximum > minimum
                             ? String.format(Locale.forLanguageTag("ru"), "%.2f %%", 100.0 / (maximum - minimum)) : "фиксированная")
-                        + "\nРегулировка: абсолютная, шаг 1 % в пределах точности Android"
+                        + "\nРегулировка: " + writeMethodName(writeStrategy.selected()) + ", шаг 1 % в пределах точности Android"
                         + "\nСостояние: " + status + diagnostics(time)));
         String line = fresh ? String.format(Locale.forLanguageTag("ru"), "%.0f км/ч · %d %% · %s",
                 gpsSession.speedKmh(), percent, status) : status;
@@ -342,6 +354,7 @@ public final class SpeedVolumeService extends Service implements LocationListene
     }
 
     private void publishWaiting(MediaRouteDetector.Route route, boolean providerEnabled) {
+        volumeWriter.suspend();
         if (!route.selectedConnected) {
             ramp = null;
             previousRoute = "";
@@ -401,7 +414,21 @@ public final class SpeedVolumeService extends Service implements LocationListene
                 + "\nПодтверждено / без подтверждения: " + writesConfirmed + " / " + writesRejected
                 + "\nВ фоне: команд / подтверждено / без подтверждения: " + backgroundWritesRequested
                     + " / " + backgroundWritesConfirmed + " / " + backgroundWritesRejected
-                + "\nПоследний способ: " + lastWriteMethod;
+                + "\nПоследний способ: " + lastWriteMethod
+                + writeDiagnostics(VolumeWriteStrategy.Method.MEDIA_SESSION)
+                + writeDiagnostics(VolumeWriteStrategy.Method.AUDIO_MANAGER);
+    }
+
+    private String writeDiagnostics(VolumeWriteStrategy.Method method) {
+        return "\n" + writeMethodName(method) + " — команд / подтверждено / без подтверждения: "
+                + writeStrategy.requests(method, false) + " / " + writeStrategy.confirmations(method, false)
+                + " / " + writeStrategy.rejections(method, false)
+                + "; в фоне: " + writeStrategy.requests(method, true) + " / " + writeStrategy.confirmations(method, true)
+                + " / " + writeStrategy.rejections(method, true);
+    }
+
+    private static String writeMethodName(VolumeWriteStrategy.Method method) {
+        return method == VolumeWriteStrategy.Method.MEDIA_SESSION ? "системная медиаслужба" : "прямой AudioManager";
     }
 
     @Override public void onProviderDisabled(String provider) { requestEvaluation(); }
@@ -441,6 +468,7 @@ public final class SpeedVolumeService extends Service implements LocationListene
         running = false;
         handler.removeCallbacksAndMessages(null);
         gpsSession.stop();
+        volumeWriter.close();
         audio.unregisterAudioDeviceCallback(deviceCallback);
         routes.close();
         if (systemReceiverRegistered) unregisterReceiver(systemReceiver);
