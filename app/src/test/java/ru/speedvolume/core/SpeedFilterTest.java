@@ -28,6 +28,15 @@ public class SpeedFilterTest {
         assertEquals(72, filter.speedKmh(), 0.001);
     }
 
+    @Test public void confirmedSpeedAfterSignalLossStartsFromTheNewReading() {
+        SpeedFilter filter = readyFilter();
+        assertTrue(filter.accept(25, 5, 0.1, 120_000, 120_000));
+        assertFalse(filter.ready(120_000));
+        assertTrue(filter.accept(15, 5, 0.1, 121_000, 121_000));
+        assertTrue(filter.ready(121_000));
+        assertEquals(54, filter.speedKmh(), 0.001);
+    }
+
     @Test public void rejectsStaleReorderedAndFutureFixes() {
         SpeedFilter filter = readyFilter();
         assertFalse(filter.accept(10, 5, 0.1, 1_900, 2_100));

@@ -16,9 +16,11 @@ public final class GpsSession {
     private final SpeedFilter filter = new SpeedFilter();
     private boolean active;
     private boolean subscriptionMayExist;
+    private boolean hadConfirmedSpeed;
     private long startedAt = -1;
     private long lastAcceptedAt = -1;
     private long lastHealthyAt = -1;
+    private long confirmationUntil = -1;
     private boolean recovering;
     private long nextRetryAt = -1;
     private int recoveryAttempts;
@@ -30,11 +32,13 @@ public final class GpsSession {
     public boolean reconcile(boolean selectedBluetoothConnected, boolean providerEnabled, long now) {
         boolean wanted = selectedBluetoothConnected && providerEnabled;
         if (!wanted) {
+            if (!selectedBluetoothConnected) hadConfirmedSpeed = false;
             boolean hadSubscription = subscriptionMayExist;
             active = false;
             startedAt = -1;
             lastAcceptedAt = -1;
             lastHealthyAt = -1;
+            confirmationUntil = -1;
             recovering = false;
             recoveryError = "";
             nextRetryAt = -1;
@@ -56,9 +60,12 @@ public final class GpsSession {
         }
 
         long reference = lastHealthyAt >= 0 ? lastHealthyAt : startedAt;
-        // A first good sample after a tunnel gets time for the second confirmation.
-        boolean receivingFreshSample = lastAcceptedAt >= 0 && now - lastAcceptedAt < SpeedFilter.STALE_MS;
-        if (now >= reference && now - reference >= RECOVERY_TIMEOUT_MS && !receivingFreshSample) {
+        if (now >= reference && now - reference >= RECOVERY_TIMEOUT_MS) {
+            if (lastAcceptedAt >= 0 && now - lastAcceptedAt < SpeedFilter.STALE_MS) {
+                // Open one window for confirmation. Replacing a provisional fix cannot extend it.
+                if (confirmationUntil < 0) confirmationUntil = lastAcceptedAt + SpeedFilter.STALE_MS;
+                if (now < confirmationUntil) return false;
+            }
             recovering = true;
             recoveryAttempts++;
             active = false;
@@ -79,6 +86,7 @@ public final class GpsSession {
         startedAt = now;
         lastAcceptedAt = -1;
         lastHealthyAt = -1;
+        confirmationUntil = -1;
         try {
             source.subscribe();
             subscriptionMayExist = true;
@@ -99,6 +107,7 @@ public final class GpsSession {
         startedAt = -1;
         lastAcceptedAt = -1;
         lastHealthyAt = -1;
+        confirmationUntil = -1;
         recovering = true;
         recoveryError = error.getClass().getSimpleName();
         nextRetryAt = now + RECOVERY_RETRY_MS;
@@ -117,7 +126,9 @@ public final class GpsSession {
         if (accepted) {
             lastAcceptedAt = fixTime;
             if (filter.ready(now)) {
+                hadConfirmedSpeed = true;
                 lastHealthyAt = fixTime;
+                confirmationUntil = -1;
                 recovering = false;
                 recoveryError = "";
             }
@@ -130,6 +141,11 @@ public final class GpsSession {
     public boolean ready(long now) { return active && filter.ready(now); }
     public boolean hasFix() { return active && filter.hasFix(); }
     public double speedKmh() { return filter.speedKmh(); }
+    /** A GPS gap in an established session uses the curve's standstill point. */
+    public double controlSpeedKmh(long now) {
+        if (ready(now)) return filter.speedKmh();
+        return hadConfirmedSpeed ? 0 : Double.NaN;
+    }
     public long nextCheckDelayMs() { return active ? ACTIVE_CHECK_MS : IDLE_CHECK_MS; }
     public boolean recovering() { return recovering; }
     public int recoveryAttempts() { return recoveryAttempts; }

@@ -33,7 +33,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
-import ru.speedvolume.core.AutomationCommand;
+import java.util.UUID;
 import ru.speedvolume.core.VolumeCurve;
 
 public final class MainActivity extends Activity implements LiveState.Listener {
@@ -45,6 +45,7 @@ public final class MainActivity extends Activity implements LiveState.Listener {
     private static final int AMBER = 0xFFFFCB80;
     private static final int PERMISSIONS = 100;
     private static final int BLUETOOTH_SELECTION_PERMISSION = 101;
+    private static final String LAUNCH_SESSION = UUID.randomUUID().toString();
     private AppSettings settings;
     private AudioManager audio;
     private TextView speedLabel;
@@ -60,7 +61,7 @@ public final class MainActivity extends Activity implements LiveState.Listener {
     private CurveView chart;
     private LinearLayout pointRows;
     private SeekBar preview;
-    private boolean requestedByAutomation;
+    private boolean startOnOpen;
 
     @Override public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -70,16 +71,27 @@ public final class MainActivity extends Activity implements LiveState.Listener {
         buildScreen();
         if (savedInstanceState != null) preview.setProgress(savedInstanceState.getInt("preview", 60));
         refreshCurve();
-        requestedByAutomation = savedInstanceState == null
-                && AutomationCommand.ACTION_START.equals(getIntent().getAction());
+        // A restored task in a new process is a new opening; rotation in this process is not.
+        startOnOpen = savedInstanceState == null
+                || !LAUNCH_SESSION.equals(savedInstanceState.getString("launch_session"))
+                || savedInstanceState.getBoolean("start_on_open");
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        startOnOpen = true;
     }
 
     @Override protected void onStart() { super.onStart(); refreshBluetoothSummary(); LiveState.subscribe(this); }
     @Override protected void onResume() {
         super.onResume();
         LiveState.uiResumed = true;
-        if (requestedByAutomation) {
-            requestedByAutomation = false;
+    }
+    @Override protected void onPostResume() {
+        super.onPostResume();
+        if (startOnOpen) {
+            startOnOpen = false;
             requestStart();
         }
     }
@@ -87,6 +99,8 @@ public final class MainActivity extends Activity implements LiveState.Listener {
     @Override protected void onStop() { LiveState.unsubscribe(this); super.onStop(); }
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putInt("preview", preview.getProgress());
+        state.putString("launch_session", LAUNCH_SESSION);
+        state.putBoolean("start_on_open", startOnOpen);
         super.onSaveInstanceState(state);
     }
 
@@ -238,7 +252,7 @@ public final class MainActivity extends Activity implements LiveState.Listener {
         behavior.addView(text("Плавность", 18, TEXT, true));
         addSmoothingControl(behavior, "Повышение громкости", true);
         addSmoothingControl(behavior, "Снижение громкости", false);
-        TextView rules = text("Нет выбранной магнитолы → GPS на паузе\nРучная громкость → плавный возврат к кривой\nНет GPS → громкость сохранена\nРучное выключение звука → звук остаётся выключенным", 13, MUTED, false);
+        TextView rules = text("Нет выбранной магнитолы → GPS на паузе\nРучная громкость → плавный возврат к кривой\nПотеря GPS-скорости → громкость по точке 0 км/ч\nРучное выключение звука → звук остаётся выключенным", 13, MUTED, false);
         rules.setLineSpacing(dp(5), 1);
         rules.setPadding(0, dp(6), 0, 0);
         behavior.addView(rules);
@@ -272,6 +286,7 @@ public final class MainActivity extends Activity implements LiveState.Listener {
     }
 
     private void requestStart() {
+        if (LiveState.current.running) return;
         if (audio.isVolumeFixed()) { toast("Это устройство не разрешает менять громкость медиа"); return; }
         ArrayList<String> permissions = new ArrayList<>();
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
@@ -418,7 +433,7 @@ public final class MainActivity extends Activity implements LiveState.Listener {
 
     private void showHelp() {
         new AlertDialog.Builder(this).setTitle("Как пользоваться")
-                .setMessage("1. Подключите Bluetooth автомобиля и выберите его для звука медиа.\n\n2. В разделе «Устройства Bluetooth» можно отметить несколько сохранённых магнитол или выбрать «Любое». Разрешите доступ «Устройства поблизости». Приложение проверяет передачу медиа и не переключает аудиовыход телефона. Одного сопряжения недостаточно.\n\n3. Настройте точки графика. Проценты относятся к шкале медиа Android; усилитель магнитолы может иметь отдельную регулировку. В разделе «Плавность» отдельно задаются интервалы повышения и снижения громкости.\n\n4. Запустите автоматику. Музыка может быть на паузе, а плеер — закрыт: воспроизведение для регулировки не требуется. GPS лучше принимает сигнал на улице.\n\nКогда ни одна выбранная магнитола не подключена для медиа, запросы GPS приостанавливаются. При подключении они возобновляются автоматически; приложение ждёт две свежие скорости. Пока магнитола подключена, пауза музыки не отключает GPS. В режиме «Любое» подключённые Bluetooth-наушники также включают GPS.\n\nПри выключенной автоматике и в ожидании магнитолы «Громкость сейчас» показывает прочерк без опроса громкости.\n\nСкорость сглаживается. При потере GPS громкость сохраняется. Громкость меняется абсолютными значениями с шагом 1 % в пределах точности шкалы Android. Команды, имитирующие кнопки громкости, не используются. После ручного изменения регулировка продолжается с обычным интервалом, без паузы на 20 секунд. Ручное выключение звука сохраняется до ручного включения. Для MacroDroid доступны активности включения и остановки автоматики; инструкции опубликованы в README проекта.\n\nПриложение работает с выключенным экраном и уведомлением. Если телефон останавливает его, разрешите работу в фоне в настройках батареи. После перезагрузки запуск ручной. Остановка автоматики оставляет текущую громкость.\n\nИнтернет не нужен. Координаты и история поездок не сохраняются.")
+                .setMessage("1. Подключите Bluetooth автомобиля и выберите его для звука медиа.\n\n2. В разделе «Устройства Bluetooth» можно отметить несколько сохранённых магнитол или выбрать «Любое». Разрешите доступ «Устройства поблизости». Приложение проверяет передачу медиа и не переключает аудиовыход телефона. Одного сопряжения недостаточно.\n\n3. Настройте точки графика. Проценты относятся к шкале медиа Android; усилитель магнитолы может иметь отдельную регулировку. В разделе «Плавность» отдельно задаются интервалы повышения и снижения громкости.\n\n4. Автоматика включается при открытии приложения. Остановить её можно кнопкой на главном экране или в уведомлении. Музыка может быть на паузе, а плеер — закрыт: воспроизведение для регулировки не требуется. GPS лучше принимает сигнал на улице.\n\nКогда ни одна выбранная магнитола не подключена для медиа, запросы GPS приостанавливаются. При подключении они возобновляются автоматически; приложение ждёт две свежие скорости. Пока магнитола подключена, пауза музыки не отключает GPS. В режиме «Любое» подключённые Bluetooth-наушники также включают GPS.\n\nПри выключенной автоматике и в ожидании магнитолы «Громкость сейчас» показывает прочерк без опроса громкости.\n\nСкорость сглаживается. Через 8 секунд без свежей GPS-скорости громкость плавно переходит к точке 0 км/ч. При выключении GPS во время работы переход начинается сразу. После двух пригодных измерений громкость снова следует реальной скорости. Громкость меняется абсолютными значениями с шагом 1 % в пределах точности шкалы Android. Команды, имитирующие кнопки громкости, не используются. После ручного изменения регулировка продолжается с обычным интервалом, без паузы на 20 секунд. Ручное выключение звука сохраняется до ручного включения. Для MacroDroid доступны активности включения и остановки автоматики; инструкции опубликованы в README проекта.\n\nПриложение работает с выключенным экраном и уведомлением. Если телефон останавливает его, разрешите работу в фоне в настройках батареи. После перезагрузки откройте приложение, чтобы включить автоматику. Остановка автоматики оставляет текущую громкость.\n\nИнтернет не нужен. Координаты и история поездок не сохраняются.")
                 .setPositiveButton("Понятно", null).show();
     }
 

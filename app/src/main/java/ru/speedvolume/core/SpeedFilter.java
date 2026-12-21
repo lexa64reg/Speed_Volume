@@ -19,20 +19,21 @@ public final class SpeedFilter {
         }
         boolean reacquired = lastFix < 0 || fixTime - lastFix >= STALE_MS;
         double deltaSeconds = reacquired ? 0 : (fixTime - lastFix) / 1000.0;
-        if (!reacquired && Math.abs(metersPerSecond - lastRaw) > Math.max(8, 12 * deltaSeconds)) {
-            return false;
-        }
+        boolean jump = !reacquired && Math.abs(metersPerSecond - lastRaw) > Math.max(8, 12 * deltaSeconds);
+        if (jump && consecutive >= 2) return false;
         double kmh = metersPerSecond * 3.6;
         if (kmh < 3) kmh = 0;
-        if (reacquired) {
+        // An unconfirmed fix can be wrong while satellites are reacquired.
+        // A contradictory fix becomes the first sample of a new pair.
+        boolean firstSample = reacquired || jump;
+        if (firstSample || consecutive == 1) {
             smoothed = kmh;
-            consecutive = 1;
         } else {
             // Three second low-pass filter, independent of GPS update frequency.
             double alpha = 1 - Math.exp(-deltaSeconds / 3.0);
             smoothed += alpha * (kmh - smoothed);
-            consecutive++;
         }
+        consecutive = firstSample ? 1 : 2;
         lastFix = fixTime;
         lastRaw = metersPerSecond;
         return true;

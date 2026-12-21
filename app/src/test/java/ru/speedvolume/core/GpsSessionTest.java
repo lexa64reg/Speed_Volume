@@ -147,6 +147,7 @@ public class GpsSessionTest {
         GpsSession session = readySession(source);
         session.reconcile(true, false, 4_000);
         assertFalse(source.registered);
+        assertEquals(0, session.controlSpeedKmh(4_000), 0.001);
         session.reconcile(true, true, 5_000);
         assertTrue(source.registered);
         assertEquals(2, source.subscriptions);
@@ -200,6 +201,41 @@ public class GpsSessionTest {
         assertEquals(0, session.recoveryAttempts());
     }
 
+    @Test public void lostSpeedMovesVolumeTowardTheConfiguredStandstillPoint() {
+        RecordingSource source = new RecordingSource();
+        GpsSession session = readySession(source);
+        assertEquals(36, session.controlSpeedKmh(10_999), 0.001);
+        assertFalse(session.ready(11_000));
+        VolumeCurve curve = new VolumeCurve(Arrays.asList(
+                new VolumeCurve.Point(0, 37), new VolumeCurve.Point(100, 80)));
+        int target = curve.targetIndex(session.controlSpeedKmh(11_000), 0, 100, 66);
+        assertEquals(37, target);
+        VolumeRamp ramp = new VolumeRamp(66, false);
+        assertEquals(65, ramp.next(11_000, 66, false, target, true, 2_000, 500));
+
+        assertTrue(session.accept(5, 5, 0.1, 12_000, 12_000));
+        assertEquals(0, session.controlSpeedKmh(12_000), 0.001);
+        assertTrue(session.accept(5, 5, 0.1, 13_000, 13_000));
+        assertEquals(18, session.controlSpeedKmh(13_000), 0.001);
+    }
+
+    @Test public void initialSearchAndBluetoothReconnectWaitForConfirmedSpeed() {
+        RecordingSource source = new RecordingSource();
+        GpsSession session = new GpsSession(source);
+        session.reconcile(true, true, 1_000);
+        assertTrue(Double.isNaN(session.controlSpeedKmh(1_000)));
+        session.accept(10, 5, 0.1, 2_000, 2_000);
+        assertTrue(Double.isNaN(session.controlSpeedKmh(2_000)));
+        session.accept(10, 5, 0.1, 3_000, 3_000);
+        assertEquals(36, session.controlSpeedKmh(3_000), 0.001);
+
+        session.reconcile(false, true, 11_000);
+        assertTrue(Double.isNaN(session.controlSpeedKmh(11_000)));
+        assertFalse(source.registered);
+        session.reconcile(true, true, 12_000);
+        assertTrue(Double.isNaN(session.controlSpeedKmh(12_000)));
+    }
+
     @Test public void missingSpeedForOneMinuteRenewsOnlyTheGpsSubscription() {
         RecordingSource source = new RecordingSource();
         GpsSession session = readySession(source);
@@ -229,12 +265,12 @@ public class GpsSessionTest {
         }
         assertEquals(5, session.recoveryAttempts());
         assertTrue(source.registered);
-        assertTrue(session.accept(20, 5, 0.1, 304_000, 304_000));
+        assertTrue(session.accept(5, 5, 0.1, 304_000, 304_000));
         assertFalse(session.ready(304_000));
-        assertTrue(session.accept(20, 5, 0.1, 305_000, 305_000));
+        assertTrue(session.accept(5, 5, 0.1, 305_000, 305_000));
         assertTrue(session.ready(305_000));
         assertFalse(session.recovering());
-        assertEquals(72, session.speedKmh(), 0.001);
+        assertEquals(18, session.speedKmh(), 0.001);
     }
 
     @Test public void healthyGpsDoesNotGetPeriodicallyRestarted() {
@@ -247,6 +283,51 @@ public class GpsSessionTest {
         assertEquals(1, source.subscriptions);
         assertEquals(0, source.unsubscriptions);
         assertEquals(0, session.recoveryAttempts());
+    }
+
+    @Test public void lowerSpeedIsConfirmedAfterAnIncorrectFirstFixAfterTheTunnel() {
+        RecordingSource source = new RecordingSource();
+        GpsSession session = new GpsSession(source);
+        session.reconcile(true, true, 1_000);
+        session.accept(25, 5, 0.1, 2_000, 2_000);
+        session.accept(25, 5, 0.1, 3_000, 3_000);
+        assertTrue(session.ready(3_000));
+
+        for (long time = 4_000; time <= 183_000; time += 1_000) {
+            session.reconcile(true, true, time);
+        }
+        assertEquals(3, session.recoveryAttempts());
+        assertFalse(session.ready(183_000));
+
+        // The first fix still reports 90 km/h. The next two fixes report 18 km/h.
+        assertTrue(session.accept(25, 5, 0.1, 184_000, 184_000));
+        assertFalse(session.ready(184_000));
+        assertTrue(session.accept(5, 5, 0.1, 185_000, 185_000));
+        assertFalse(session.ready(185_000));
+        assertTrue(session.accept(5, 5, 0.1, 186_000, 186_000));
+        assertTrue(session.ready(186_000));
+        assertEquals(18, session.speedKmh(), 0.001);
+
+        int current = 66;
+        int target = VolumeCurve.defaults().targetIndex(session.speedKmh(), 0, 100, current);
+        VolumeRamp ramp = new VolumeRamp(current, false);
+        assertEquals(65, ramp.next(186_000, current, false, target, true, 500, 500));
+    }
+
+    @Test public void inconsistentFirstFixesCannotKeepPostponingGpsRecovery() {
+        RecordingSource source = new RecordingSource();
+        GpsSession session = readySession(source);
+        assertTrue(session.accept(25, 5, 0.1, 62_000, 62_000));
+        session.reconcile(true, true, 63_000);
+        for (long time = 63_000; time <= 70_000; time += 1_000) {
+            double speed = time % 2_000 == 0 ? 40 : 0;
+            assertTrue(session.accept(speed, 5, 0.1, time, time));
+            assertFalse(session.ready(time));
+            session.reconcile(true, true, time);
+            assertEquals(time < 70_000 ? 1 : 2, source.subscriptions);
+        }
+        assertEquals(1, session.recoveryAttempts());
+        assertTrue(source.registered);
     }
 
     @Test public void firstReacquiredSampleGetsTimeForItsSecondConfirmation() {
@@ -294,6 +375,7 @@ public class GpsSessionTest {
         assertFalse(session.active());
         assertTrue(session.recovering());
         assertEquals("IllegalStateException", session.recoveryError());
+        assertEquals(0, session.controlSpeedKmh(63_000), 0.001);
         session.reconcile(true, true, 92_999);
         assertEquals(2, source.subscriptions);
         session.reconcile(true, true, 93_000);

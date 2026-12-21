@@ -68,10 +68,14 @@ public final class SpeedVolumeService extends Service implements LocationListene
     private long audioErrorUntil;
     private int riseIntervalMs;
     private int fallIntervalMs;
-    private long volumeCheckDelayMs = GpsSession.ACTIVE_CHECK_MS;
+    private long volumeCheckDelayMs = Long.MAX_VALUE;
     private long evaluations;
     private long backgroundEvaluations;
     private long backgroundFixes;
+    private long gpsCallbacks;
+    private long incompleteGpsFixes;
+    private long rejectedGpsFixes;
+    private long lastGpsCallback = -1;
     private long lastAcceptedFix = -1;
     private long lastEvaluation = -1;
     private long largestEvaluationGap;
@@ -213,8 +217,7 @@ public final class SpeedVolumeService extends Service implements LocationListene
         try { evaluate(); }
         finally { evaluating = false; }
         if (running) {
-            long delay = gpsSession.nextCheckDelayMs();
-            if (gpsSession.active()) delay = Math.min(delay, volumeCheckDelayMs);
+            long delay = Math.min(gpsSession.nextCheckDelayMs(), volumeCheckDelayMs);
             handler.postDelayed(ticker, evaluateAgain ? 0 : delay);
         }
     }
@@ -231,7 +234,7 @@ public final class SpeedVolumeService extends Service implements LocationListene
     }
 
     private void evaluate() {
-        volumeCheckDelayMs = GpsSession.ACTIVE_CHECK_MS;
+        volumeCheckDelayMs = Long.MAX_VALUE;
         long time = now();
         evaluations++;
         if (!LiveState.uiResumed) backgroundEvaluations++;
@@ -257,12 +260,15 @@ public final class SpeedVolumeService extends Service implements LocationListene
             stopSelf();
             return;
         }
-        if (!gpsSession.active()) {
+        boolean fresh = gpsSession.ready(time);
+        double speedForCurve = gpsSession.controlSpeedKmh(time);
+        boolean hasCurveSpeed = Double.isFinite(speedForCurve);
+        if (!gpsSession.active() && !hasCurveSpeed) {
             publishWaiting(route, gpsEnabled);
             return;
         }
 
-        // Volume is read only while the selected audio device is connected and GPS is active.
+        // Standstill control can continue while the GPS subscription is being restored.
         int current = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
         int minimum = Build.VERSION.SDK_INT >= 28 ? audio.getStreamMinVolume(AudioManager.STREAM_MUSIC) : 0;
         int maximum = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
@@ -273,13 +279,12 @@ public final class SpeedVolumeService extends Service implements LocationListene
             ramp = new VolumeRamp(current, muted, minimum, maximum);
             ramp.resync(current, muted, time);
         }
-        boolean fresh = gpsSession.ready(time);
         boolean normalMode = audio.getMode() == AudioManager.MODE_NORMAL;
         boolean fixed = audio.isVolumeFixed() || maximum <= minimum;
         boolean settling = time < routeReadyAt || time < noisyUntil;
         boolean error = time < audioErrorUntil;
-        boolean allowed = fresh && route.bluetooth && normalMode && !fixed && !settling && !error;
-        int target = fresh ? curve.targetIndex(gpsSession.speedKmh(), minimum, maximum, current) : -1;
+        boolean allowed = hasCurveSpeed && route.bluetooth && normalMode && !fixed && !settling && !error;
+        int target = hasCurveSpeed ? curve.targetIndex(speedForCurve, minimum, maximum, current) : -1;
         int confirmedBefore = ramp.appliedWrites();
         int rejectedBefore = ramp.rejectedWrites();
         int next = ramp.next(time, current, muted, target, allowed, riseIntervalMs, fallIntervalMs);
@@ -327,22 +332,24 @@ public final class SpeedVolumeService extends Service implements LocationListene
         String status;
         if (!route.bluetooth) status = route.message;
         else if (settling) status = "Подключение Bluetooth…";
-        else if (!fresh) status = gpsSession.recovering() ? "Восстановление GPS — ожидание свежей скорости"
-                : gpsSession.hasFix() ? "Нет свежей GPS-скорости — громкость сохранена" : "Ожидание GPS-скорости…";
+        else if (!hasCurveSpeed) status = gpsSession.recovering() ? "Восстановление GPS — ожидание свежей скорости"
+                : "Ожидание GPS-скорости…";
         else if (fixed) status = "Устройство не позволяет менять громкость";
         else if (!normalMode) status = "Пауза на время звонка или связи";
         else if (ramp.userMuted()) status = "Звук выключен вручную";
         else if (error) status = audioError;
         else if (target != current && ramp.unconfirmedWrites() > 0) status = "Android не подтвердил изменение громкости";
+        else if (!fresh) status = "Нет свежей GPS-скорости · громкость по точке 0 км/ч";
         else status = "Автоматика работает";
 
         boolean adjusting = allowed && !error && !settling && !ramp.userMuted()
                 && (target == current || ramp.unconfirmedWrites() == 0);
         int percent = maximum > minimum ? (int) Math.round((current - minimum) * 100.0 / (maximum - minimum)) : 0;
-        int targetPercent = fresh ? (int) Math.round(curve.percentAt(gpsSession.speedKmh())) : -1;
-        LiveState.publish(new LiveState.Snapshot(true, fresh, true, route.selectedConnected, adjusting,
+        int targetPercent = hasCurveSpeed ? (int) Math.round(curve.percentAt(speedForCurve)) : -1;
+        LiveState.publish(new LiveState.Snapshot(true, fresh, gpsSession.active(), route.selectedConnected, adjusting,
                 fresh ? gpsSession.speedKmh() : Double.NaN, percent, targetPercent, status,
-                route.diagnostic + "\nGPS-запросы: активны\nВоспроизведение музыки для регулировки: не требуется"
+                route.diagnostic + "\nGPS-запросы: " + (gpsSession.active() ? "активны" : "приостановлены")
+                        + "\nВоспроизведение музыки для регулировки: не требуется"
                         + "\nШкала медиа Android: " + minimum + "…" + maximum + "; сейчас " + current
                         + "\nМинимальная ступень Android: " + (maximum > minimum
                             ? String.format(Locale.forLanguageTag("ru"), "%.2f %%", 100.0 / (maximum - minimum)) : "фиксированная")
@@ -383,13 +390,20 @@ public final class SpeedVolumeService extends Service implements LocationListene
     }
 
     @Override public void onLocationChanged(Location fix) {
-        if (!running || !gpsSession.active() || !fix.hasSpeed() || !fix.hasAccuracy()) return;
-        boolean accepted = gpsSession.accept(fix.getSpeed(), fix.getAccuracy(), fix.hasSpeedAccuracy()
+        if (!running || !gpsSession.active()) return;
+        long time = now();
+        long fixTime = fix.getElapsedRealtimeNanos() / 1_000_000;
+        gpsCallbacks++;
+        lastGpsCallback = time;
+        if (!fix.hasSpeed() || !fix.hasAccuracy()) {
+            incompleteGpsFixes++;
+        } else if (gpsSession.accept(fix.getSpeed(), fix.getAccuracy(), fix.hasSpeedAccuracy()
                         ? fix.getSpeedAccuracyMetersPerSecond() : Double.NaN,
-                fix.getElapsedRealtimeNanos() / 1_000_000, now());
-        if (accepted) {
-            lastAcceptedFix = fix.getElapsedRealtimeNanos() / 1_000_000;
+                fixTime, time)) {
+            lastAcceptedFix = fixTime;
             if (!LiveState.uiResumed) backgroundFixes++;
+        } else {
+            rejectedGpsFixes++;
         }
         // Finish the control step inside the location callback, while Android's location
         // wake-up is still in effect. An extra posted task could be deferred after sleep.
@@ -404,6 +418,9 @@ public final class SpeedVolumeService extends Service implements LocationListene
     private String diagnostics(long time) {
         return "\n\nФоновая работа:"
                 + "\nЦиклы всего / в фоне: " + evaluations + " / " + backgroundEvaluations
+                + "\nПакеты GPS всего / неполные / отклонены фильтром: "
+                    + gpsCallbacks + " / " + incompleteGpsFixes + " / " + rejectedGpsFixes
+                + "\nПоследний пакет GPS: " + (lastGpsCallback < 0 ? "ещё нет" : ((time - lastGpsCallback) / 1_000) + " с назад")
                 + "\nПринято GPS-скоростей в фоне: " + backgroundFixes
                 + "\nАвтовосстановлений GPS (попыток): " + gpsSession.recoveryAttempts()
                 + "\nGPS восстанавливается: " + (gpsSession.recovering() ? "да" : "нет")
